@@ -11,8 +11,9 @@ first thing you see.
 - **Enter** moves down, and **Enter** on Start begins the game. **Esc** quits.
 
 **Local** is 2 to 8 people at one keyboard. The names start as Alex and Blake.
-**Host** waits for one guest. **Join** connects to that host. A LAN game is
-two players, and the port starts at 3110.
+**Host** opens a waiting room. **Join** connects to that host. People in the
+room can chat, and the host starts the game with whoever is connected. The
+port starts at 3110.
 
 The board needs a terminal at least **132 columns wide and 49 rows tall**.
 If it gets too small, play pauses until you enlarge it again.
@@ -42,10 +43,13 @@ dune exec ./bin/main.exe -- --host Alex
 dune exec ./bin/main.exe -- --join HOST_IP Blake
 ```
 
-The host starts the game as soon as one guest joins and takes the first turn.
-Each player can act during their own turn. If either player quits or disconnects,
-the session ends. For a different port, add `--port PORT` to both commands.
-The default is `3110`. The host also accepts `--seed N` for repeatable dice rolls.
+The host waits in the room until they start the game, then takes the first
+turn. Type and press Enter to chat. The host moves to Start and presses Enter
+to begin with everyone connected at that moment, at least two players. Each
+player acts on their own turn. A guest who drops can rejoin with the same name
+and keep their seat. If the host quits, the game ends. For a different port,
+add `--port PORT` to both commands. The default is `3110`. The host also
+accepts `--seed N` for repeatable dice rolls.
 
 ## Members
   - Daniel McCance drm329
