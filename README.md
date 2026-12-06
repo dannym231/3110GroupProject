@@ -2,18 +2,28 @@
 
 ## Play
 
-Open a terminal at least **120 columns wide and 47 rows tall** and run
-`dune exec ./bin/main.exe`. If the terminal gets too small, play pauses until
-you enlarge it again.
+Open a terminal and run `dune exec ./bin/main.exe`. The setup screen is the
+first thing you see.
 
-Alex and Blake start on Go with $1500. Pass names to play as someone else:
-`dune exec ./bin/main.exe -- Sam Jordan`.
+- **Up** and **Down** move between rows. **Left** and **Right** change the
+  mode or the number of players.
+- Type to edit a name, address, port, or seed. **Backspace** deletes.
+- **Enter** moves down, and **Enter** on Start begins the game. **Esc** quits.
 
-- **Tab** cycles between the board, player roster, and current player's items.
-- **Arrows** move around the board or select a player, card, or deed in the sidebar.
-- **Enter** inspects the selected tile, player, card, or deed. **Esc** returns to your selection.
-- **R** rolls. On an unowned property, **B** buys and **P** passes. **Y** pays rent.
-- **Q** quits.
+**Local** is 2 to 8 people at one keyboard. The names start as Alex and Blake.
+**Host** waits for one guest. **Join** connects to that host. A LAN game is
+two players, and the port starts at 3110.
+
+The board needs a terminal at least **132 columns wide and 49 rows tall**.
+If it gets too small, play pauses until you enlarge it again.
+
+Pass names to skip the screen: `dune exec ./bin/main.exe -- Sam Jordan`.
+
+- **1**, **2**, and **3** switch the left pane between the board, your cards and deeds, and the table.
+- **Arrows** move the selection. **Enter** inspects it. **Esc** closes the inspector.
+- **Tab** or **/** focuses the chat line. **Enter** sends a message. **/help** lists commands, including **/trade**.
+- **R** rolls. On an unowned property, **B** buys and **P** passes. **Y** pays rent, and also accepts a trade offered to you.
+- **Q** quits, unless the chat line is focused.
 
 Colored symbols on each tile match the players' names in the roster.
 
@@ -23,8 +33,9 @@ an interactive terminal.
 
 ## Play over LAN
 
-With both computers on the same network, start the host from the project
-directory and give the other player your LAN IP address.
+From the setup screen, choose Host or Join. Or, with both computers on the
+same network, start the host from the project directory and give the other
+player your LAN IP address.
 
 ```sh
 dune exec ./bin/main.exe -- --host Alex

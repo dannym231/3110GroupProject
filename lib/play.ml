@@ -98,9 +98,28 @@ let snapshot g =
       Option.map
         (fun (die1, die2) -> { View_state.die1; die2 })
         (Game.last_dice g);
+    chat = [];
+    pending_trade =
+      Option.map
+        (fun (t : Game.trade_offer) ->
+          {
+            View_state.offer =
+              {
+                player = t.from_player;
+                cash = t.offer_cash;
+                squares = t.offer_squares;
+              };
+            request =
+              {
+                player = t.to_player;
+                cash = t.request_cash;
+                squares = t.request_squares;
+              };
+          })
+        (Game.pending_trade g);
   }
 
-let try_apply ~roll cmd g =
+let turn_command ~roll cmd g =
   match cmd with
   | View_state.Roll ->
       let dice = if Game.phase g = Awaiting_roll then roll () else (1, 1) in
@@ -110,9 +129,32 @@ let try_apply ~roll cmd g =
   | Pay -> Game.pay g
   | _ -> Error "That action is not part of this game yet."
 
+let try_apply_as ~actor ~roll cmd g =
+  match cmd with
+  | View_state.Roll | Buy | Pass | Pay ->
+      if actor <> (Game.current g).id then Error "Wait for your turn."
+      else turn_command ~roll cmd g
+  | Propose_trade
+      { to_player; offer_cash; offer_squares; request_cash; request_squares } ->
+      Game.propose_trade
+        {
+          from_player = actor;
+          to_player;
+          offer_cash;
+          offer_squares;
+          request_cash;
+          request_squares;
+        }
+        g
+  | Accept_trade -> Game.accept_trade ~by:actor g
+  | Decline_trade | Cancel_trade -> Game.decline_trade ~by:actor g
+  | _ -> Error "That action is not part of this game yet."
+
+let try_apply ~roll cmd g = try_apply_as ~actor:(Game.current g).id ~roll cmd g
+
 let apply ~roll cmd g =
   match cmd with
-  | View_state.Quit | Next | Prev -> g
+  | View_state.Quit | Next | Prev | Send_chat _ -> g
   | _ -> (
       match try_apply ~roll cmd g with
       | Ok g -> g

@@ -13,6 +13,11 @@
  (libraries ounit2 monopoly))
 
 (test
+ (name test_setup)
+ (modules test_setup)
+ (libraries ounit2 monopoly))
+
+(test
  (name test_game)
  (modules test_game)
  (libraries ounit2 monopoly))

@@ -25,4 +25,7 @@ val poll : t -> (Session.snapshot, error) result
 val submit :
   t -> revision:int -> View_state.command -> (Session.snapshot, error) result
 
+val send_chat : t -> string -> (Session.snapshot, error) result
+(** Send a chat line. This does not use the board revision. *)
+
 val close : t -> unit

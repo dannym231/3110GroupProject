@@ -364,11 +364,11 @@ let interaction_tests =
          ( "other player's portfolio and focus" >:: fun _ ->
            let state = state "developed" in
            let board = initial state in
-           let roster = keys state board [ Tab; Arrow Down ] in
-           let overview = view state roster in
+           let table = keys state board [ Letter '3'; Arrow Down ] in
+           let overview = view state table in
            assert_has "focused player" overview ">[ଓ] Blake";
            assert_has "jailed player" overview "[🐇] Drew  JAIL";
-           let detail = keys state roster [ Enter ] in
+           let detail = keys state table [ Enter ] in
            let text = view state detail in
            List.iter
              (assert_has "Blake's portfolio" text)
@@ -379,12 +379,11 @@ let interaction_tests =
                "1 mortgaged";
                "Reading Railroad  |  Railroad  |  No improvements  |  Mortgaged";
              ];
-           assert_equal roster (keys state detail [ Escape ]);
-           assert_equal [] (highlighted state roster);
+           assert_equal table (keys state detail [ Escape ]);
+           assert_equal [] (highlighted state table);
            assert_equal
              [ " Baltic"; " H"; "    "; "     " ]
-             (highlighted state (keys state roster [ Tab; Tab ]));
-           assert_equal roster (keys state roster [ Tab; Tab; Tab ]) );
+             (highlighted state (keys state table [ Letter '1' ])) );
          ( "portfolio scroll survives a resize below minimum" >:: fun _ ->
            let base = state "opening" in
            let squares =
@@ -400,16 +399,17 @@ let interaction_tests =
                base.squares
            in
            let state = { base with squares } in
-           let first = keys state (initial state) [ Tab; Enter ] in
+           let first = keys state (initial state) [ Letter '3'; Enter ] in
            assert_bool "last property starts off-screen"
              (not (has (view state first) "Boardwalk"));
            let last = keys state first (List.init 20 (fun _ -> Arrow Down)) in
            let last_page = view state last in
            assert_has "last property reachable" last_page "Boardwalk";
+           let narrow = (fst size - 1, snd size) in
            assert_has "resizing suspends the inspector"
-             (view ~size:(119, 47) state last)
-             "need 120x47 (current 119x47)";
-           let paused, command = update ~size:(119, 47) state last Escape in
+             (view ~size:narrow state last)
+             (Printf.sprintf "need %dx%d" (fst size) (snd size));
+           let paused, command = update ~size:narrow state last Escape in
            assert_equal None command;
            assert_equal last_page (view state paused);
            assert_equal first
@@ -417,15 +417,16 @@ let interaction_tests =
          ( "size gate on either dimension" >:: fun _ ->
            let state = state "opening" in
            let ui = initial state in
+           let cols, rows = size in
            List.iter
-             (fun size ->
-               assert_has "resize hint" (view ~size state ui)
-                 "Resize terminal: need 120x47";
-               assert_equal (ui, None) (update ~size state ui (Arrow Left));
-               assert_equal (ui, None) (update ~size state ui (Letter 'r'));
+             (fun bad ->
+               assert_has "resize hint" (view ~size:bad state ui)
+                 (Printf.sprintf "Resize terminal: need %dx%d" cols rows);
+               assert_equal (ui, None) (update ~size:bad state ui (Arrow Left));
+               assert_equal (ui, None) (update ~size:bad state ui (Letter 'r'));
                assert_equal (ui, Some View_state.Quit)
-                 (update ~size state ui (Letter 'q')))
-             [ (119, 47); (120, 46) ];
+                 (update ~size:bad state ui (Letter 'q')))
+             [ (cols - 1, rows); (cols, rows - 1) ];
            assert_has "minimum is playable" (view state ui) "[Enter] Inspect" );
          ( "demo screens fit the minimum" >:: fun _ ->
            List.iter
@@ -434,10 +435,10 @@ let interaction_tests =
                let rows =
                  render ~preview:(View_dummy.is_preview tour) (state id)
                in
-               assert_equal ~msg:id 47 (List.length rows);
+               assert_equal ~msg:id (snd size) (List.length rows);
                assert_bool (id ^ " width")
                  (List.for_all
-                    (fun row -> View_style.line_width row < 120)
+                    (fun row -> View_style.line_width row < fst size)
                     rows);
                if View_dummy.is_preview tour then
                  assert_has id (View.plain rows) "PREVIEW")
@@ -446,7 +447,7 @@ let interaction_tests =
 
 let inventory_tests =
   let open View in
-  let enter_inventory state ui = keys state ui [ Tab; Tab ] in
+  let enter_inventory state ui = keys state ui [ Letter '2' ] in
   let summary heading state ui =
     let text = view state ui in
     lines text |> List.drop (line_index text heading) |> String.concat "\n"
@@ -458,8 +459,7 @@ let inventory_tests =
            let board = initial state in
            let pane = enter_inventory state board in
            let text = view state pane in
-           assert_bool "inventory follows roster"
-             (line_index text "PLAYERS" < line_index text "CURRENT PLAYER");
+           assert_has "cards heading" text "CURRENT PLAYER";
            List.iter
              (assert_has "inventory" (summary "CURRENT PLAYER" state pane))
              [
@@ -478,7 +478,7 @@ let inventory_tests =
                "Keep this card until you use it to leave jail.";
              ];
            assert_equal pane (keys state card [ Escape ]);
-           let deed = keys state pane [ Arrow Down; Enter ] in
+           let deed = keys state pane [ Arrow Right; Enter ] in
            List.iter
              (assert_has "deed details" (view state deed))
              [
@@ -487,7 +487,7 @@ let inventory_tests =
                "Improvements: 2 houses";
              ];
            assert_equal
-             (keys state pane [ Arrow Down ])
+             (keys state pane [ Arrow Right ])
              (keys state deed [ Escape ]);
            let next = { state with current = "casey" } in
            let empty_pane = enter_inventory next board in
@@ -499,7 +499,9 @@ let inventory_tests =
          ( "server view follows the local player across turn changes"
          >:: fun _ ->
            let base = state "developed" in
-           let local = initial ~local_player:"alex" base in
+           let local =
+             enter_inventory base (initial ~local_player:"alex" base)
+           in
            assert_has "before" (summary "YOUR ITEMS" base local) "Cash: $800";
            let players =
              List.map
@@ -521,11 +523,15 @@ let inventory_tests =
            let local_card = keys next (enter_inventory next local) [ Enter ] in
            assert_has "inspect during another turn" (view next local_card)
              "Deck: Chance";
-           let current_items = summary "CURRENT PLAYER" next (initial next) in
+           let current_items =
+             summary "CURRENT PLAYER" next (enter_inventory next (initial next))
+           in
            List.iter
              (assert_has "current items" current_items)
              [ "[ଓ] Blake"; "Cash: $1100"; "Cards: 0  |  Deeds: 1" ];
-           let missing = initial ~local_player:"missing" base in
+           let missing =
+             enter_inventory base (initial ~local_player:"missing" base)
+           in
            let missing_items = summary "YOUR ITEMS" base missing in
            assert_has "missing local player" missing_items "Player unavailable.";
            assert_bool "no fallback to current player"
@@ -542,9 +548,9 @@ let inventory_tests =
            in
            let state = { base with squares } in
            let pane = enter_inventory state (initial state) in
-           assert_has "first page" (view state pane) "Items 1-7 of 8";
-           let last = keys state pane (List.init 7 (fun _ -> Arrow Down)) in
-           assert_has "last page" (view state last) "Items 8-8 of 8";
+           assert_has "first page" (view state pane) "Items 1-4 of 8";
+           let last = keys state pane (List.init 7 (fun _ -> Arrow Right)) in
+           assert_has "last page" (view state last) "Items 5-8 of 8";
            assert_has "last deed focused" (view state last)
              ">Deed: Electric Company";
            assert_has "last deed inspector"
@@ -577,7 +583,9 @@ let decoding_test =
   assert_equal (Some Escape, []) (decode_bytes "\027");
   assert_equal (Some Enter, []) (decode_bytes "\r");
   assert_equal (Some Enter, []) (decode_bytes "\n");
-  assert_equal (Some Tab, []) (decode_bytes "\t")
+  assert_equal (Some Tab, []) (decode_bytes "\t");
+  assert_equal (Some Backspace, []) (decode_bytes "\127");
+  assert_equal (Some Backspace, [ 'a' ]) (decode_bytes "\008a")
 
 let tax_test =
   "tax payment" >:: fun _ ->
@@ -600,6 +608,96 @@ let tax_test =
     (View.plain (View.render tax))
     "Casey owes $200 tax for Income Tax."
 
+let type_text state ui text =
+  let open View in
+  let keys =
+    List.map (fun c -> Letter c) (List.of_seq (String.to_seq text)) @ [ Enter ]
+  in
+  List.fold_left
+    (fun (ui, _) key -> View.update ~size state ui key)
+    (ui, None) keys
+
+let shell_tests =
+  let open View in
+  "shell"
+  >::: [
+         ( "slash commands switch the view and roll" >:: fun _ ->
+           let state = state "opening" in
+           let cards, command = type_text state (initial state) "/cards" in
+           assert_equal None command;
+           assert_has "cards" (view state cards) "CARDS";
+           assert_bool "board is hidden" (not (has (view state cards) "Free P"));
+           let _, command = type_text state (initial state) "/roll" in
+           assert_equal (Some View_state.Roll) command;
+           let ui = keys state (initial state) [ Letter '/'; Letter 't' ] in
+           let kept = View.reconcile { state with turn = 9 } ui in
+           assert_has "draft survives a snapshot" (view state kept) "> /t" );
+         ( "chat swallows q and slash trade parses" >:: fun _ ->
+           let state = state "opening" in
+           let start = initial state in
+           let typing = keys state start [ Letter '/' ] in
+           let typed, command = update ~size state typing (Letter 'q') in
+           assert_equal None command;
+           assert_has "draft" (view state typed) "> /q";
+           let left, command = update ~size state typed Escape in
+           assert_equal None command;
+           assert_equal
+             (left, Some View_state.Quit)
+             (update ~size state left (Letter 'q'));
+           let two =
+             {
+               state with
+               players = [ List.hd state.players; List.nth state.players 1 ];
+             }
+           in
+           let _, command =
+             type_text two (initial two) "/trade give $10 - for $0 -"
+           in
+           assert_equal
+             (Some
+                (View_state.Propose_trade
+                   {
+                     to_player = "blake";
+                     offer_cash = 10;
+                     offer_squares = [];
+                     request_cash = 0;
+                     request_squares = [];
+                   }))
+             command );
+         ( "yes and no answer a pending trade" >:: fun _ ->
+           let opening = state "opening" in
+           let state =
+             {
+               opening with
+               pending_trade =
+                 Some
+                   {
+                     offer = { player = "blake"; cash = 10; squares = [] };
+                     request = { player = "alex"; cash = 0; squares = [] };
+                   };
+             }
+           in
+           let prompt = keys state (initial state) [ Tab ] in
+           let _, command = update ~size state prompt (Letter 'n') in
+           assert_equal (Some View_state.Decline_trade) command;
+           assert_equal
+             (initial state, Some View_state.Accept_trade)
+             (update ~size state (initial state) (Letter 'y')) );
+         ( "help stays until the next send" >:: fun _ ->
+           let state = state "opening" in
+           let helped, command = type_text state (initial state) "/help" in
+           assert_equal None command;
+           assert_has "help" (view state helped) "give $cash";
+           let typing, command = update ~size state helped (Letter 'h') in
+           assert_equal None command;
+           assert_has "help while typing" (view state typing) "give $cash";
+           assert_has "draft" (view state typing) "> h";
+           let sent, command = type_text state typing "i" in
+           assert_equal (Some (View_state.Send_chat "hi")) command;
+           assert_bool "help is gone" (not (has (view state sent) "give $cash"))
+         );
+       ]
+
 let tests =
   "view"
   >::: [
@@ -611,6 +709,7 @@ let tests =
          inventory_tests;
          decoding_test;
          tax_test;
+         shell_tests;
        ]
 
 let () = run_test_tt_main tests

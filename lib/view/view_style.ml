@@ -18,6 +18,8 @@ let none = { fg = None; bg = None; bold = false; inverse = false }
 let heading = { none with fg = Some ANSITerminal.Cyan; bold = true }
 let bold = { none with bold = true }
 let selected = { none with inverse = true }
+let accent = heading
+let muted = { none with fg = Some ANSITerminal.Cyan }
 
 let of_group = function
   | View_state.Brown ->
@@ -49,8 +51,12 @@ let piece ?columns style text =
   { style; text; columns = Option.value columns ~default:(String.length text) }
 
 let plain text = piece none text
+let glyph style text = piece ~columns:1 style text
 let title text = [ piece heading text ]
 let line text = [ plain text ]
+
+let hrule width =
+  if width <= 0 then [] else List.init width (fun _ -> glyph accent "─")
 
 (* shortcut: count UTF-8 bytes to stay within terminal width; use display widths
    if localized boards need to align wide or combining glyphs. *)

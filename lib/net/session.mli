@@ -17,4 +17,11 @@ val submit :
   View_state.command ->
   (snapshot, string) result
 (** Check the actor, revision and game rules together. Every accepted action
-    increases the revision, including actions that leave the turn unchanged. *)
+    increases the revision, including actions that leave the turn unchanged.
+    Rolls, buys, passes and rent must be the current player. Trades need not. *)
+
+val send_chat :
+  t -> player:View_state.player_id -> string -> (snapshot, string) result
+(** Append a chat line and advance the revision. The caller does not pass a
+    board revision, so a message still sends after the other player has moved.
+*)

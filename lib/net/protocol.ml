@@ -1,6 +1,7 @@
 type request =
   | Join of string
   | Poll
+  | Chat of string
   | Act of {
       revision : int;
       command : View_state.command;
@@ -32,10 +33,17 @@ let read_opt read = function
   | value -> Some (read value)
 
 let read_list read value = List.map read (Read.to_list value)
-let version = 1
+let version = 2
 
 let actions : (string * View_state.command) list =
-  [ ("roll", Roll); ("buy", Buy); ("pass", Pass); ("pay", Pay) ]
+  [
+    ("roll", Roll);
+    ("buy", Buy);
+    ("pass", Pass);
+    ("pay", Pay);
+    ("accept_trade", Accept_trade);
+    ("decline_trade", Decline_trade);
+  ]
 
 let enum read values key =
   match List.assoc_opt key values with
@@ -52,6 +60,19 @@ let encode_request request =
         obj
           [ ("type", str "join"); ("version", int version); ("name", str name) ]
     | Poll -> obj [ ("type", str "poll") ]
+    | Chat text -> obj [ ("type", str "chat"); ("text", str text) ]
+    | Act { revision; command = Propose_trade offer } ->
+        obj
+          [
+            ("type", str "act");
+            ("revision", int revision);
+            ("action", str "propose_trade");
+            ("to", str offer.to_player);
+            ("offer_cash", int offer.offer_cash);
+            ("offer_squares", list int offer.offer_squares);
+            ("request_cash", int offer.request_cash);
+            ("request_squares", list int offer.request_squares);
+          ]
     | Act { revision; command } ->
         obj
           [
@@ -81,13 +102,43 @@ let decode_request =
       | "poll" ->
           expect_fields [ "type" ] json;
           Poll
+      | "chat" ->
+          expect_fields [ "type"; "text" ] json;
+          Chat (get "text" Read.to_string json)
       | "act" ->
-          expect_fields [ "type"; "revision"; "action" ] json;
           let revision = get "revision" Read.to_int json in
-          let command =
-            enum "action" actions (get "action" Read.to_string json)
-          in
-          Act { revision; command }
+          let action = get "action" Read.to_string json in
+          if action = "propose_trade" then (
+            expect_fields
+              [
+                "type";
+                "revision";
+                "action";
+                "to";
+                "offer_cash";
+                "offer_squares";
+                "request_cash";
+                "request_squares";
+              ]
+              json;
+            Act
+              {
+                revision;
+                command =
+                  Propose_trade
+                    {
+                      to_player = get "to" Read.to_string json;
+                      offer_cash = get "offer_cash" Read.to_int json;
+                      offer_squares =
+                        get "offer_squares" (read_list Read.to_int) json;
+                      request_cash = get "request_cash" Read.to_int json;
+                      request_squares =
+                        get "request_squares" (read_list Read.to_int) json;
+                    };
+              })
+          else (
+            expect_fields [ "type"; "revision"; "action" ] json;
+            Act { revision; command = enum "action" actions action })
       | _ -> failwith "Unknown LAN request.")
 
 let groups : (string * View_state.color_group) list =
@@ -248,6 +299,48 @@ let write_dice (dice : View_state.dice) =
 let read_dice json : View_state.dice =
   { die1 = get "die1" Read.to_int json; die2 = get "die2" Read.to_int json }
 
+let kinds : (string * View_state.chat_kind) list =
+  [ ("chat", Chat); ("system", System) ]
+
+let write_chat (message : View_state.chat_message) =
+  obj
+    [
+      ("sender", opt str message.sender);
+      ("author", str message.author);
+      ("text", str message.text);
+      ("kind", encode_enum kinds message.kind);
+    ]
+
+let read_chat json : View_state.chat_message =
+  {
+    sender = get "sender" (read_opt Read.to_string) json;
+    author = get "author" Read.to_string json;
+    text = get "text" Read.to_string json;
+    kind = enum "chat kind" kinds (get "kind" Read.to_string json);
+  }
+
+let write_side (side : View_state.trade_side) =
+  obj
+    [
+      ("player", str side.player);
+      ("cash", int side.cash);
+      ("squares", list int side.squares);
+    ]
+
+let read_side json : View_state.trade_side =
+  {
+    player = get "player" Read.to_string json;
+    cash = get "cash" Read.to_int json;
+    squares = get "squares" (read_list Read.to_int) json;
+  }
+
+let write_trade (trade : View_state.trade_offer) =
+  obj
+    [ ("offer", write_side trade.offer); ("request", write_side trade.request) ]
+
+let read_trade json : View_state.trade_offer =
+  { offer = get "offer" read_side json; request = get "request" read_side json }
+
 let write_snapshot ({ revision; view } : Session.snapshot) =
   obj
     [
@@ -260,6 +353,8 @@ let write_snapshot ({ revision; view } : Session.snapshot) =
       ("menu", list write_menu_item view.menu);
       ("log", list str view.log);
       ("last_dice", opt write_dice view.last_dice);
+      ("chat", list write_chat view.chat);
+      ("pending_trade", opt write_trade view.pending_trade);
     ]
 
 let read_snapshot json : Session.snapshot =
@@ -275,6 +370,8 @@ let read_snapshot json : Session.snapshot =
         menu = get "menu" (read_list read_menu_item) json;
         log = get "log" (read_list Read.to_string) json;
         last_dice = get "last_dice" (read_opt read_dice) json;
+        chat = get "chat" (read_list read_chat) json;
+        pending_trade = get "pending_trade" (read_opt read_trade) json;
       };
   }
 

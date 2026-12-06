@@ -1,10 +1,9 @@
 open OUnit2
 open Monopoly
 
-(* A small 6-square board written inline, so the tests don't depend on
-   reading data/board.json from disk:
-   0 Go | 1 Brown A ($60, rent 4) | 2 Brown B ($60, rent 2)
-   3 Chance | 4 Mansion ($2000, rent 100) | 5 Free Parking *)
+(* A small 6-square board written inline, so the tests don't depend on reading
+   data/board.json from disk: 0 Go | 1 Brown A ($60, rent 4) | 2 Brown B ($60,
+   rent 2) 3 Chance | 4 Mansion ($2000, rent 100) | 5 Free Parking *)
 let board =
   match
     Board.of_string
@@ -125,6 +124,65 @@ let tests =
              let a, b = r () in
              assert_bool "in range" (a >= 1 && a <= 6 && b >= 1 && b <= 6)
            done );
+         ( "players can trade without changing the turn" >:: fun _ ->
+           let offer squares_from squares_to cash_from cash_to =
+             {
+               Game.from_player = "a";
+               to_player = "b";
+               offer_cash = cash_from;
+               offer_squares = squares_from;
+               request_cash = cash_to;
+               request_squares = squares_to;
+             }
+           in
+           let g = ok (Game.buy (ok (Game.roll (3, 4) (new_game ())))) in
+           (* Blake's turn. Alex owns square 1 and still has the bought cash. *)
+           assert_equal "b" (Game.current g).id;
+           assert_equal Game.Awaiting_roll (Game.phase g);
+           let proposed = ok (Game.propose_trade (offer [ 1 ] [] 40 10) g) in
+           assert_equal "b" (Game.current proposed).id;
+           assert_equal Game.Awaiting_roll (Game.phase proposed);
+           assert_bool "pending" (Option.is_some (Game.pending_trade proposed));
+           assert_bool "proposer cannot accept"
+             (is_error (Game.accept_trade ~by:"a" proposed));
+           let accepted = ok (Game.accept_trade ~by:"b" proposed) in
+           assert_equal None (Game.pending_trade accepted);
+           assert_equal (Some "b") (Game.owner accepted 1);
+           assert_equal "b" (Game.current accepted).id;
+           (* Alex passed Go (+200), bought for 60, paid 40, received 10. *)
+           assert_equal
+             (1700 - 60 - 40 + 10)
+             (cash accepted "a") ~printer:pp_int;
+           assert_equal (1500 + 40 - 10) (cash accepted "b") ~printer:pp_int );
+         ( "a bad trade is refused and a decline clears it" >:: fun _ ->
+           let g = new_game () in
+           let offer =
+             {
+               Game.from_player = "a";
+               to_player = "b";
+               offer_cash = 25;
+               offer_squares = [];
+               request_cash = 0;
+               request_squares = [];
+             }
+           in
+           assert_bool "empty"
+             (is_error (Game.propose_trade { offer with offer_cash = 0 } g));
+           assert_bool "self"
+             (is_error (Game.propose_trade { offer with to_player = "a" } g));
+           assert_bool "broke"
+             (is_error (Game.propose_trade { offer with offer_cash = 2000 } g));
+           assert_bool "unowned"
+             (is_error
+                (Game.propose_trade { offer with offer_squares = [ 1 ] } g));
+           let pending = ok (Game.propose_trade offer g) in
+           assert_bool "already pending"
+             (is_error (Game.propose_trade offer pending));
+           assert_bool "stranger"
+             (is_error (Game.decline_trade ~by:"nope" pending));
+           let cleared = ok (Game.decline_trade ~by:"a" pending) in
+           assert_equal None (Game.pending_trade cleared);
+           assert_equal 1500 (cash cleared "a") ~printer:pp_int );
        ]
 
 let _ = run_test_tt_main tests

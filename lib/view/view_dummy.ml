@@ -95,7 +95,11 @@ let jail_card deck =
     body = "Keep this card until you use it to leave jail.";
   }
 
-let frame ~current ~turn ~screen ~menu ~log ?dice ?(squares = board) players =
+let chat_line sender author text =
+  { View_state.sender; author; text; kind = View_state.Chat }
+
+let frame ~current ~turn ~screen ~menu ~log ?dice ?(squares = board)
+    ?(chat = []) ?(pending_trade = None) players =
   {
     View_state.squares;
     players;
@@ -105,6 +109,8 @@ let frame ~current ~turn ~screen ~menu ~log ?dice ?(squares = board) players =
     menu;
     log;
     last_dice = dice;
+    chat;
+    pending_trade;
   }
 
 let opening =
@@ -242,14 +248,19 @@ let mortgage =
     ~squares:mortgage_squares
     [ alex 1440 0 (); blake 1496 5 (); casey 1500 0 (); drew 1500 0 () ]
 
+let trade_offer =
+  {
+    View_state.offer = { player = "alex"; cash = 50; squares = [ 3 ] };
+    request = { player = "blake"; cash = 0; squares = [ 5 ] };
+  }
+
 let trade =
   frame ~current:"blake" ~turn:7
     ~screen:
       (View_state.Trade
-         {
-           offer = { player = "alex"; cash = 50; squares = [ 3 ] };
-           request = { player = "blake"; cash = 0; squares = [ 5 ] };
-         })
+         { offer = trade_offer.offer; request = trade_offer.request })
+    ~pending_trade:(Some trade_offer)
+    ~chat:[ chat_line (Some "alex") "Alex" "want the railroad?" ]
     ~menu:
       [
         item 'y' "Accept" View_state.Accept_trade;

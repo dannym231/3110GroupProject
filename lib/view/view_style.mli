@@ -19,11 +19,15 @@ type doc = line list
 val none : t
 val bold : t
 val selected : t
+val accent : t
+val muted : t
 val of_group : View_state.color_group -> t
 val piece : ?columns:int -> t -> string -> piece
+val glyph : t -> string -> piece
 val plain : string -> piece
 val title : string -> line
 val line : string -> line
+val hrule : int -> line
 val clip : int -> string -> string
 val fit : int -> string -> string
 val line_width : line -> int
