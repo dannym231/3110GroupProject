@@ -16,7 +16,7 @@ let chance, chest =
   | Error e -> failwith ("could not load cards: " ^ e)
 
 let pp_int = string_of_int
-let effects d = List.map (fun (c : Deck.card) -> c.effect) (Deck.cards d)
+let effects d = List.map (fun (c : Deck.card) -> c.action) (Deck.cards d)
 let count p d = List.length (List.filter p (effects d))
 
 (** Draw [n] cards in a row, returning them in order and the deck after. *)
@@ -47,7 +47,7 @@ let with_chance cards =
   {|{ "community_chest": [ { "text": "ok", "effect": { "kind": "collect", "amount": 1 } } ], "chance": [ |}
   ^ cards ^ " ] }"
 
-let card effect = Printf.sprintf {|{ "text": "t", "effect": %s }|} effect
+let card a = Printf.sprintf {|{ "text": "t", "effect": %s }|} a
 
 let real_deck_tests =
   [
@@ -56,7 +56,7 @@ let real_deck_tests =
       assert_equal 16 (Deck.size chest) ~printer:pp_int );
     ( "Chance starts with Advance to Boardwalk" >:: fun _ ->
       let top, _ = Deck.draw chance in
-      assert_equal (Deck.Move_to 39) top.effect;
+      assert_equal (Deck.Move_to 39) top.action;
       assert_equal "Advance to Boardwalk." top.text ~printer:Fun.id );
     ( "Chance has 2 nearest-railroad cards and 1 nearest-utility" >:: fun _ ->
       assert_equal 2
@@ -92,7 +92,7 @@ let draw_tests =
     ( "Get Out of Jail Free leaves the deck when drawn" >:: fun _ ->
       (* It is the 5th Community Chest card. *)
       let drawn, after = draw_n 5 chest in
-      assert_equal Deck.Get_out_of_jail_free (List.nth drawn 4).effect;
+      assert_equal Deck.Get_out_of_jail_free (List.nth drawn 4).action;
       assert_equal 15 (Deck.size after) ~printer:pp_int;
       assert_equal 0 (count (( = ) Deck.Get_out_of_jail_free) after) ~printer:pp_int );
     ( "returning the card puts it on the bottom" >:: fun _ ->
@@ -100,7 +100,7 @@ let draw_tests =
       let back = Deck.return_card (List.nth drawn 4) after in
       assert_equal 16 (Deck.size back) ~printer:pp_int;
       assert_equal Deck.Get_out_of_jail_free
-        (List.nth (Deck.cards back) 15).effect );
+        (List.nth (Deck.cards back) 15).action );
     ( "after a full pass the deck cycles to its first card" >:: fun _ ->
       let first, _ = Deck.draw chest in
       let _, after = draw_n 16 chest in

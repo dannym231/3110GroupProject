@@ -10,7 +10,7 @@ type target =
   | Nearest_utility
 
 (** What happens when a card is drawn. *)
-type effect =
+type action =
   | Collect of int  (** The bank pays the player this amount. *)
   | Pay of int  (** The player pays the bank this amount. *)
   | Move_to of int
@@ -32,7 +32,7 @@ type effect =
 
 type card = {
   text : string;  (** What the card says, for the display. *)
-  effect : effect;
+  action : action;
 }
 
 type t

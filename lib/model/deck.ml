@@ -2,7 +2,7 @@ type target =
   | Nearest_railroad
   | Nearest_utility
 
-type effect =
+type action =
   | Collect of int
   | Pay of int
   | Move_to of int
@@ -19,7 +19,7 @@ type effect =
 
 type card = {
   text : string;
-  effect : effect;
+  action : action;
 }
 
 (* The top of the deck is the head of the list. Decks hold at most 16 cards,
@@ -52,7 +52,7 @@ let to_amount name json =
   let n = to_int name json in
   if n < 0 then fail "field %S must not be negative" name else n
 
-let effect_of_json ~squares json =
+let action_of_json ~squares json =
   match to_str "kind" json with
   | "collect" -> Collect (to_amount "amount" json)
   | "pay" -> Pay (to_amount "amount" json)
@@ -80,7 +80,7 @@ let effect_of_json ~squares json =
   | other -> fail "unknown card effect %S" other
 
 let card_of_json ~squares json =
-  { text = to_str "text" json; effect = effect_of_json ~squares (field "effect" json) }
+  { text = to_str "text" json; action = action_of_json ~squares (field "effect" json) }
 
 let deck_of_json ~squares name json =
   match field name json with
@@ -126,7 +126,7 @@ let shuffle ~seed d =
 let draw = function
   | [] -> invalid_arg "Deck.draw: empty deck"
   | top :: rest ->
-      if top.effect = Get_out_of_jail_free then (top, rest)
+      if top.action = Get_out_of_jail_free then (top, rest)
       else (top, rest @ [ top ])
 
 let return_card c d = d @ [ c ]
