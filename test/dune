@@ -4,7 +4,8 @@
  (libraries ounit2 monopoly)
  (deps ../data/board.json)
  (action
-  (chdir %{project_root}
+  (chdir
+   %{project_root}
    (run %{test}))))
 
 (test
@@ -26,7 +27,8 @@
  (name board_test)
  (modules board_test)
  (libraries ounit2 monopoly)
- (deps (glob_files_rec ../data/*)))
+ (deps
+  (glob_files_rec ../data/*)))
 
 (cram
  (deps %{bin:monopoly}))
