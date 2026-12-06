@@ -38,3 +38,13 @@
  (modules test_lan)
  (libraries ounit2 monopoly unix threads)
  (deps ../data/board.json))
+
+(test
+ (name test_bot)
+ (modules test_bot)
+ (libraries ounit2 monopoly)
+ (deps ../data/board.json)
+ (action
+  (chdir
+   %{project_root}
+   (run %{test}))))

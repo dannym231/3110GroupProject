@@ -57,10 +57,17 @@ let player_view (p : Game.player) =
     token = "";
     cash = p.cash;
     position = p.position;
-    in_jail = false;
-    bankrupt = false;
+    in_jail = p.in_jail;
+    bankrupt = p.bankrupt;
     cards = [];
   }
+
+(* Pressing pay without enough cash declares bankruptcy, so say so. *)
+let pay_item g amount =
+  let label =
+    if (Game.current g).cash < amount then "Declare bankruptcy" else "Pay"
+  in
+  item 'y' label View_state.Pay
 
 let screen_and_menu g =
   match Game.phase g with
@@ -82,7 +89,37 @@ let screen_and_menu g =
             payee = Some owner;
             square = Some square;
           },
-        [ item 'y' "Pay" View_state.Pay; quit ] )
+        [ pay_item g amount; quit ] )
+  | Awaiting_tax { square; amount } ->
+      ( View_state.Payment
+          {
+            kind = Tax;
+            payer = (Game.current g).id;
+            amount;
+            payee = None;
+            square = Some square;
+          },
+        [ pay_item g amount; quit ] )
+  | Awaiting_jail ->
+      let p = Game.current g in
+      let pay =
+        if p.cash >= Game.jail_fine then
+          [
+            item 'p'
+              (Printf.sprintf "Pay $%d" Game.jail_fine)
+              View_state.Pay_jail;
+          ]
+        else []
+      in
+      ( View_state.Jail
+          {
+            player = p.id;
+            turns_left = Game.max_jail_turns - p.jail_turns;
+            fine = Game.jail_fine;
+            has_card = false;
+          },
+        pay @ [ item 'r' "Roll for doubles" View_state.Roll_doubles; quit ] )
+  | Game_over winner -> (View_state.Winner { player = winner }, [ quit ])
 
 let snapshot g =
   let screen, menu = screen_and_menu g in
@@ -121,9 +158,14 @@ let snapshot g =
 
 let turn_command ~roll cmd g =
   match cmd with
-  | View_state.Roll ->
-      let dice = if Game.phase g = Awaiting_roll then roll () else (1, 1) in
+  | View_state.Roll | Roll_doubles ->
+      let dice =
+        match Game.phase g with
+        | Awaiting_roll | Awaiting_jail -> roll ()
+        | _ -> (1, 1)
+      in
       Game.roll dice g
+  | Pay_jail -> Game.pay_fine g
   | Buy -> Game.buy g
   | Pass -> Game.pass g
   | Pay -> Game.pay g
@@ -131,7 +173,7 @@ let turn_command ~roll cmd g =
 
 let try_apply_as ~actor ~roll cmd g =
   match cmd with
-  | View_state.Roll | Buy | Pass | Pay ->
+  | View_state.Roll | Roll_doubles | Pay_jail | Buy | Pass | Pay ->
       if actor <> (Game.current g).id then Error "Wait for your turn."
       else turn_command ~roll cmd g
   | Propose_trade
