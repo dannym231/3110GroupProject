@@ -48,7 +48,7 @@ val group_members : t -> string -> int list
 
 val rent : t -> owner_of:(int -> string option) -> dice_total:int -> int -> int
 (** [rent b ~owner_of ~dice_total i] is the rent owed for landing on owned
-    square [i]. Streets charge base rent, doubled when one owner holds the
-    whole color group. Railroads charge 25, 50, 100, or 200 by how many the
-    owner holds. Utilities charge 4x the dice, or 10x if the owner holds both.
-    Returns 0 if [i] is unowned or not buyable. *)
+    square [i]. Streets charge base rent, doubled when one owner holds the whole
+    color group. Railroads charge 25, 50, 100, or 200 by how many the owner
+    holds. Utilities charge 4x the dice, or 10x if the owner holds both. Returns
+    0 if [i] is unowned or not buyable. *)
