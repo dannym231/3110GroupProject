@@ -65,6 +65,15 @@ type command =
   | Unmortgage
   | Accept_trade
   | Decline_trade
+  | Cancel_trade
+  | Send_chat of string
+  | Propose_trade of {
+      to_player : player_id;
+      offer_cash : int;
+      offer_squares : int list;
+      request_cash : int;
+      request_squares : int list;
+    }
   | Host
   | Join
   | Next
@@ -93,6 +102,22 @@ type trade_side = {
   player : player_id;
   cash : int;
   squares : int list;
+}
+
+type trade_offer = {
+  offer : trade_side;
+  request : trade_side;
+}
+
+type chat_kind =
+  | Chat
+  | System
+
+type chat_message = {
+  sender : player_id option;
+  author : string;
+  text : string;
+  kind : chat_kind;
 }
 
 type payment_kind =
@@ -148,6 +173,8 @@ type t = {
   menu : menu_item list;
   log : string list;
   last_dice : dice option;
+  chat : chat_message list;
+  pending_trade : trade_offer option;
 }
 
 let money n = if n < 0 then "-$" ^ string_of_int (-n) else "$" ^ string_of_int n

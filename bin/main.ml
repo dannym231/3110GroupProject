@@ -20,63 +20,122 @@ let require_tty () =
     prerr_endline "monopoly: not a terminal; use --dump";
     exit 1)
 
+let remember chat msg =
+  let chat = chat @ [ msg ] in
+  let extra = List.length chat - 50 in
+  if extra <= 0 then chat else List.drop extra chat
+
+let spoken (state : View_state.t) text =
+  {
+    View_state.sender = Some state.current;
+    author = View_state.player_name state state.current;
+    text;
+    kind = Chat;
+  }
+
+let system text =
+  { View_state.sender = None; author = ""; text; kind = View_state.System }
+
+let actor_for (state : View_state.t) = function
+  | View_state.Accept_trade | View_state.Decline_trade -> (
+      match state.pending_trade with
+      | Some trade -> trade.request.player
+      | None -> state.current)
+  | View_state.Cancel_trade -> (
+      match state.pending_trade with
+      | Some trade -> trade.offer.player
+      | None -> state.current)
+  | _ -> state.current
+
 let tour () =
-  let rec loop tour_state ui size ~redraw =
-    let state = View_dummy.snapshot tour_state in
+  let rec loop tour_state ui size chat ~redraw =
+    let state = { (View_dummy.snapshot tour_state) with chat } in
     if redraw then
       View.show
         (View.render ~size ~ui ~demo:true
            ~preview:(View_dummy.is_preview tour_state)
            state);
     match View.read_event ~size with
-    | View.Resize size -> loop tour_state ui size ~redraw:true
+    | View.Resize size -> loop tour_state ui size chat ~redraw:true
     | End_of_input -> ()
     | Key key -> (
         let next_ui, command = View.update ~size state ui key in
         match command with
         | Some View_state.Quit -> ()
+        | Some (View_state.Send_chat text) ->
+            loop tour_state
+              (View.reconcile state next_ui)
+              size
+              (remember chat (spoken state text))
+              ~redraw:true
+        | Some
+            ( View_state.Propose_trade _
+            | Accept_trade
+            | Decline_trade
+            | Cancel_trade ) ->
+            loop tour_state
+              (View.reconcile state next_ui)
+              size
+              (remember chat
+                 (system "Preview only. Trades run in a real game."))
+              ~redraw:true
         | _ ->
             let next =
               Option.fold ~none:tour_state
                 ~some:(View_dummy.apply tour_state)
                 command
             in
-            if next <> tour_state then
-              loop next
-                (View.initial (View_dummy.snapshot next))
-                size ~redraw:true
-            else loop tour_state next_ui size ~redraw:(next_ui <> ui))
+            let next_ui = View.reconcile (View_dummy.snapshot next) next_ui in
+            if next <> tour_state then loop next next_ui size chat ~redraw:true
+            else loop tour_state next_ui size chat ~redraw:(next_ui <> ui))
   in
   let opening = View_dummy.jump "opening" in
   require_tty ();
   with_play (fun () ->
       loop opening
         (View.initial (View_dummy.snapshot opening))
-        (View.terminal_size ()) ~redraw:true)
+        (View.terminal_size ()) [] ~redraw:true)
 
 let play ?seed game =
   let roll = Dice.roller ?seed () in
-  let rec loop game ui size ~redraw =
-    let state = Play.snapshot game in
+  let rec loop game ui size chat ~redraw =
+    let state = { (Play.snapshot game) with chat } in
     if redraw then View.show (View.render ~size ~ui state);
     match View.read_event ~size with
-    | View.Resize size -> loop game ui size ~redraw:true
+    | View.Resize size -> loop game ui size chat ~redraw:true
     | End_of_input -> ()
     | Key key -> (
         let next_ui, command = View.update ~size state ui key in
+        let keep game chat =
+          let state = { (Play.snapshot game) with chat } in
+          loop game (View.reconcile state next_ui) size chat ~redraw:true
+        in
         match command with
         | Some View_state.Quit -> ()
         | Some (View_state.Next | View_state.Prev) ->
-            loop game next_ui size ~redraw:false
-        | Some cmd ->
-            let game = Play.apply ~roll cmd game in
-            loop game (View.initial (Play.snapshot game)) size ~redraw:true
-        | None -> loop game next_ui size ~redraw:(next_ui <> ui))
+            loop game next_ui size chat ~redraw:(next_ui <> ui)
+        | Some (View_state.Send_chat text) ->
+            keep game (remember chat (spoken state text))
+        | Some
+            (( View_state.Propose_trade _
+             | Accept_trade
+             | Decline_trade
+             | Cancel_trade ) as cmd) -> (
+            match
+              Play.try_apply_as ~actor:(actor_for state cmd) ~roll cmd game
+            with
+            | Ok game -> keep game chat
+            | Error msg -> keep (Game.note msg game) chat)
+        | Some cmd -> keep (Play.apply ~roll cmd game) chat
+        | None ->
+            loop game
+              (View.reconcile state next_ui)
+              size chat ~redraw:(next_ui <> ui))
   in
   require_tty ();
   with_play (fun () ->
       let state = Play.snapshot game in
-      loop game (View.initial state) (View.terminal_size ()) ~redraw:true)
+      loop game (View.initial state) (View.terminal_size ()) [] ~redraw:true)
 
 let die msg =
   prerr_endline msg;
@@ -105,7 +164,8 @@ let usage () =
   prerr_endline
     "usage: monopoly [--dump | --tour | --seed N] [name ...]\n\
     \       monopoly --host NAME [--port PORT] [--seed N]\n\
-    \       monopoly --join HOST NAME [--port PORT]";
+    \       monopoly --join HOST NAME [--port PORT]\n\
+    \       monopoly with no arguments opens the setup screen";
   exit 2
 
 let run_lan open_game =
@@ -164,7 +224,30 @@ let rec split_seed seed names = function
   | arg :: _ when String.starts_with ~prefix:"--" arg -> None
   | name :: rest -> split_seed seed (name :: names) rest
 
+let setup () =
+  require_tty ();
+  View.with_terminal (fun () ->
+      let rec loop form size =
+        View.show (View_setup.render form);
+        match View.read_event ~size with
+        | View.Resize size -> loop form size
+        | End_of_input -> None
+        | Key key -> (
+            match View_setup.update form key with
+            | View_setup.Quit -> None
+            | Stay form -> loop form size
+            | Launch choice -> Some choice)
+      in
+      loop (View_setup.initial ~port:Net.default_port) (View.terminal_size ()))
+
 let run = function
+  | [] -> (
+      match setup () with
+      | None -> ()
+      | Some (View_setup.Local { names; seed }) -> start ?seed names
+      | Some (View_setup.Host { name; port; seed }) -> host ~port ?seed name
+      | Some (View_setup.Join { address; name; port }) ->
+          run_lan (fun () -> Lan.join ~address ~port ~name))
   | [ "--dump" ] -> dump ()
   | [ "--tour" ] -> tour ()
   | "--host" :: name :: options ->

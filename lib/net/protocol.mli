@@ -4,6 +4,7 @@
 type request =
   | Join of string
   | Poll
+  | Chat of string
   | Act of {
       revision : int;
       command : View_state.command;

@@ -1,14 +1,15 @@
-type direction =
+type direction = View_input.direction =
   | Up
   | Down
   | Left
   | Right
 
-type key =
+type key = View_input.key =
   | Arrow of direction
   | Enter
   | Escape
   | Tab
+  | Backspace
   | Letter of char
 
 type event =
@@ -26,6 +27,10 @@ val initial : ?local_player:View_state.player_id -> View_state.t -> ui
 
 val update :
   size:int * int -> View_state.t -> ui -> key -> ui * View_state.command option
+
+val reconcile : View_state.t -> ui -> ui
+(** Keep the viewport, the chat draft and the selection when a new snapshot
+    arrives. *)
 
 val render :
   ?size:int * int ->

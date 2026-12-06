@@ -303,12 +303,87 @@ let rejects_oversized_frame () =
               Net.recv ~timeout:2. receiver));
       Option.iter raise !sender_error)
 
+let chat_and_trade () =
+  with_game
+    ~roll:(fun () -> (1, 2))
+    (fun host guest ->
+      let start = ok (Lan.poll guest) in
+      assert_rejected (Lan.send_chat host " ");
+      assert_rejected (Lan.send_chat guest "bad\nline");
+      assert_rejected (Lan.send_chat guest (String.make 201 'a'));
+      assert_equal 0 (ok (Lan.poll host)).revision;
+      let chatted = ok (Lan.send_chat host "hello") in
+      assert_equal 1 chatted.revision;
+      assert_view_equal chatted guest;
+      (match chatted.view.chat with
+      | [ msg ] ->
+          assert_equal (Some (Lan.player host)) msg.sender;
+          assert_equal "Alex" msg.author;
+          assert_equal "hello" msg.text;
+          assert_equal View_state.Chat msg.kind
+      | _ -> assert_failure "expected the host's chat line");
+      let both = ok (Lan.send_chat guest "hi") in
+      assert_equal [ "hello"; "hi" ]
+        (List.map (fun (m : View_state.chat_message) -> m.text) both.view.chat);
+      assert_view_equal both host;
+      assert_rejected (submit host start Roll);
+      let offered = ok (submit host both Roll) in
+      let bought = ok (submit host offered Buy) in
+      let pending =
+        ok
+          (submit host bought
+             (View_state.Propose_trade
+                {
+                  to_player = Lan.player guest;
+                  offer_cash = 0;
+                  offer_squares = [ 3 ];
+                  request_cash = 100;
+                  request_squares = [];
+                }))
+      in
+      assert_equal (Lan.player guest) pending.view.current;
+      assert_rejected (submit host pending View_state.Accept_trade);
+      let accepted = ok (submit guest pending View_state.Accept_trade) in
+      assert_equal None accepted.view.pending_trade;
+      assert_equal (Some (Lan.player guest)) (owner accepted 3);
+      assert_equal 1540 (player accepted host).cash;
+      assert_equal 1400 (player accepted guest).cash;
+      assert_equal (Lan.player guest) accepted.view.current;
+      assert_view_equal accepted host)
+
+let decline_trade () =
+  with_game
+    ~roll:(fun () -> (1, 2))
+    (fun host guest ->
+      let start = ok (Lan.poll host) in
+      let pending =
+        ok
+          (submit host start
+             (View_state.Propose_trade
+                {
+                  to_player = Lan.player guest;
+                  offer_cash = 15;
+                  offer_squares = [];
+                  request_cash = 0;
+                  request_squares = [];
+                }))
+      in
+      assert_rejected (submit host pending View_state.Accept_trade);
+      let declined = ok (submit guest pending View_state.Decline_trade) in
+      assert_equal None declined.view.pending_trade;
+      assert_equal 1500 (player declined host).cash;
+      assert_equal 1500 (player declined guest).cash;
+      assert_view_equal declined host)
+
 let () =
   Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
   run_test_tt_main
     ("lan"
     >::: [
            ("host and guest play complete turns" >:: fun _ -> full_turns ());
+           ( "chat reaches the other player and a trade can finish" >:: fun _ ->
+             chat_and_trade () );
+           ("the recipient can decline a trade" >:: fun _ -> decline_trade ());
            ( "reject malformed, forged and illegal actions" >:: fun _ ->
              rejects_raw_requests () );
            ( "guest detects a host disconnect" >:: fun _ ->

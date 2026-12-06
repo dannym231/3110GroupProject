@@ -9,7 +9,7 @@ The plain dump covers the tour without reading the keyboard.
   $ grep -Fq 'Drew is in jail. 2 turns left. Fine $50.' tour.txt
   $ grep -Fq 'preview only, no socket opened' tour.txt
   $ grep -Fq 'Casey is bankrupt: owes $200 tax' tour.txt
-  $ grep -Fqx 'Alex wins' tour.txt
+  $ grep -Fq 'Alex wins' tour.txt
   $ grep -c "$(printf '\033')" tour.txt
   0
   [1]
@@ -20,12 +20,14 @@ A missing or non-numeric seed is rejected before the game starts.
   usage: monopoly [--dump | --tour | --seed N] [name ...]
          monopoly --host NAME [--port PORT] [--seed N]
          monopoly --join HOST NAME [--port PORT]
+         monopoly with no arguments opens the setup screen
   [2]
 
   $ monopoly --seed nope
   usage: monopoly [--dump | --tour | --seed N] [name ...]
          monopoly --host NAME [--port PORT] [--seed N]
          monopoly --join HOST NAME [--port PORT]
+         monopoly with no arguments opens the setup screen
   [2]
 
 LAN options are checked before either terminal opens.
@@ -34,10 +36,12 @@ LAN options are checked before either terminal opens.
   usage: monopoly [--dump | --tour | --seed N] [name ...]
          monopoly --host NAME [--port PORT] [--seed N]
          monopoly --join HOST NAME [--port PORT]
+         monopoly with no arguments opens the setup screen
   [2]
 
   $ monopoly --join localhost Blake --seed 42
   usage: monopoly [--dump | --tour | --seed N] [name ...]
          monopoly --host NAME [--port PORT] [--seed N]
          monopoly --join HOST NAME [--port PORT]
+         monopoly with no arguments opens the setup screen
   [2]

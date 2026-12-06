@@ -6,6 +6,7 @@ type t = {
   player : View_state.player_id;
   poll : unit -> (Session.snapshot, error) result;
   submit : int -> View_state.command -> (Session.snapshot, error) result;
+  chat : string -> (Session.snapshot, error) result;
   disconnect : unit -> unit;
   closed : bool Atomic.t;
 }
@@ -38,6 +39,10 @@ let serve conn session disconnected () =
     let response =
       match Protocol.decode_request (Net.recv conn) with
       | Ok Poll -> Protocol.State (Session.snapshot session)
+      | Ok (Chat text) -> (
+          match Session.send_chat session ~player:guest_id text with
+          | Ok state -> State state
+          | Error reason -> Rejected reason)
       | Ok (Act { revision; command }) -> (
           match Session.submit session ~player:guest_id ~revision command with
           | Ok state -> State state
@@ -104,6 +109,11 @@ let accept listener ~board ~roll ~name =
           if_connected (fun () ->
               Session.submit session ~player:host_id ~revision command
               |> Result.map_error (fun reason -> Rejected reason)));
+      chat =
+        (fun text ->
+          if_connected (fun () ->
+              Session.send_chat session ~player:host_id text
+              |> Result.map_error (fun reason -> Rejected reason)));
       disconnect =
         (fun () ->
           Net.shutdown conn;
@@ -151,6 +161,7 @@ let join ~address ~port ~name =
       player;
       poll = (fun () -> request Poll);
       submit = (fun revision command -> request (Act { revision; command }));
+      chat = (fun text -> request (Chat text));
       disconnect = (fun () -> Net.close conn);
       closed = Atomic.make false;
     }
@@ -164,11 +175,21 @@ let poll t =
   if Atomic.get t.closed then Error (Disconnected "This connection is closed.")
   else t.poll ()
 
-let submit t ~revision = function
-  | (View_state.Roll | Buy | Pass | Pay) as command ->
-      if Atomic.get t.closed then
-        Error (Disconnected "This connection is closed.")
-      else t.submit revision command
-  | _ -> Error (Rejected "This command is unavailable in LAN play.")
+let submit t ~revision cmd =
+  if Atomic.get t.closed then Error (Disconnected "This connection is closed.")
+  else
+    let cmd =
+      match cmd with
+      | View_state.Cancel_trade -> View_state.Decline_trade
+      | c -> c
+    in
+    match cmd with
+    | Roll | Buy | Pass | Pay | Accept_trade | Decline_trade | Propose_trade _
+      -> t.submit revision cmd
+    | _ -> Error (Rejected "This command is unavailable in LAN play.")
+
+let send_chat t text =
+  if Atomic.get t.closed then Error (Disconnected "This connection is closed.")
+  else t.chat text
 
 let close t = if not (Atomic.exchange t.closed true) then t.disconnect ()

@@ -9,6 +9,7 @@ type key = View_input.key =
   | Enter
   | Escape
   | Tab
+  | Backspace
   | Letter of char
 
 type event =
@@ -19,6 +20,7 @@ type event =
 type ui = View_input.t
 
 let initial = View_input.initial
+let reconcile = View_input.reconcile
 let minimum_size = View_frame.minimum_size
 let plain = View_style.text
 let show = View_style.show

@@ -5,6 +5,7 @@ type item =
   | Card of View_state.held_card
   | Deed of View_state.square
 
+val player_label : View_state.t -> View_state.player -> View_style.line
 val items : View_state.t -> View_state.player -> item list
 val item_index : item list -> int -> int
 
