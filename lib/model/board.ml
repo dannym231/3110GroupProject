@@ -4,6 +4,7 @@ type kind =
       group : string;
       price : int;
       rent : int;
+      houses : (int * int list) option;
     }
   | Railroad of { price : int }
   | Utility of { price : int }
@@ -33,6 +34,11 @@ let field name json =
       | None -> fail "missing field %S" name)
   | _ -> fail "expected an object"
 
+let field_opt name json =
+  match json with
+  | `Assoc fields -> List.assoc_opt name fields
+  | _ -> fail "expected an object"
+
 let to_str name json =
   match field name json with
   | `String s -> s
@@ -43,6 +49,32 @@ let to_amount name json =
   | `Int n when n >= 0 -> n
   | `Int _ -> fail "field %S must not be negative" name
   | _ -> fail "field %S must be an integer" name
+
+let rec non_decreasing = function
+  | a :: (b :: _ as rest) -> a <= b && non_decreasing rest
+  | _ -> true
+
+let to_houses json =
+  match (field_opt "house_cost" json, field_opt "house_rents" json) with
+  | None, None -> None
+  | Some _, None | None, Some _ ->
+      fail "house_cost and house_rents must appear together"
+  | Some _, Some rents_json ->
+      let cost = to_amount "house_cost" json in
+      let rents =
+        match rents_json with
+        | `List l ->
+            List.map
+              (function
+                | `Int n when n >= 0 -> n
+                | _ -> fail "house_rents must be non-negative integers")
+              l
+        | _ -> fail "field \"house_rents\" must be a list"
+      in
+      if List.length rents <> 5 then fail "house_rents must have 5 entries"
+      else if not (non_decreasing rents) then
+        fail "house_rents must not decrease"
+      else Some (cost, rents)
 
 let square_of_json i json =
   let name = to_str "name" json in
@@ -55,6 +87,7 @@ let square_of_json i json =
             group = to_str "group" json;
             price = to_amount "price" json;
             rent = to_amount "rent" json;
+            houses = to_houses json;
           }
     | "railroad" -> Railroad { price = to_amount "price" json }
     | "utility" -> Utility { price = to_amount "price" json }
@@ -96,6 +129,11 @@ let price sq =
   | Property { price; _ } | Railroad { price } | Utility { price } -> Some price
   | _ -> None
 
+let house_cost sq =
+  match sq.kind with
+  | Property { houses = Some (cost, _); _ } -> Some cost
+  | _ -> None
+
 let indices_where b pred =
   let acc = ref [] in
   for i = Array.length b - 1 downto 0 do
@@ -124,15 +162,20 @@ let is_utility sq =
   | Utility _ -> true
   | _ -> false
 
-let rent b ~owner_of ~dice_total i =
+let rent b ~owner_of ?(houses_of = fun _ -> 0) ~dice_total i =
   match owner_of i with
   | None -> 0
   | Some owner -> (
       match b.(i).kind with
-      | Property { group; rent; _ } ->
-          let set = group_members b group in
-          if List.for_all (fun j -> owner_of j = Some owner) set then 2 * rent
-          else rent
+      | Property { group; rent; houses; _ } -> (
+          let n = houses_of i in
+          match houses with
+          | Some (_, rents) when n >= 1 && n <= 5 -> List.nth rents (n - 1)
+          | _ ->
+              let set = group_members b group in
+              if List.for_all (fun j -> owner_of j = Some owner) set then
+                2 * rent
+              else rent)
       | Railroad _ ->
           let n = count_owned b ~owner_of owner is_railroad in
           25 * (1 lsl (n - 1))

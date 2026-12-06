@@ -324,6 +324,114 @@ let non_buyable_rent_tests =
     rent_test "Chance costs nothing through rent" ~expected:0 [ (7, "A") ] 7;
   ]
 
+(* ---------- houses and hotels ---------- Expected values are the official
+   title-deed rents, worked out by hand: Baltic (3): base 4, houses 20 / 60 /
+   180 / 320, hotel 450, house $50 Boardwalk (39): base 50, houses 200 / 600 /
+   1400 / 1700, hotel 2000, house $200 Park Place (37): base 35, 1 house 175 *)
+
+let house_rent_test name ~expected ~houses pairs i =
+  name >:: fun _ ->
+  assert_equal expected
+    (Board.rent real_board ~owner_of:(owners pairs)
+       ~houses_of:(fun j -> if j = i then houses else 0)
+       ~dice_total:7 i)
+    ~printer:string_of_int
+
+let house_cost_of i = Board.house_cost (Board.square real_board i)
+
+let property_json extra =
+  with_square
+    ({|{ "name": "A", "kind": "property", "group": "g", "price": 10, "rent": 1|}
+   ^ extra ^ " }")
+
+let house_tests =
+  [
+    ( "every street on the real board has building data" >:: fun _ ->
+      let streets =
+        List.filter
+          (fun i ->
+            match (Board.square real_board i).kind with
+            | Board.Property _ -> true
+            | _ -> false)
+          (List.init (Board.size real_board) Fun.id)
+      in
+      assert_equal 22 (List.length streets) ~printer:string_of_int;
+      List.iter
+        (fun i ->
+          assert_bool
+            (Printf.sprintf "square %d has no house cost" i)
+            (Option.is_some (house_cost_of i)))
+        streets );
+    ( "house costs: Baltic $50, Boardwalk $200" >:: fun _ ->
+      assert_equal (Some 50) (house_cost_of 3) ~printer:pp_int_opt;
+      assert_equal (Some 200) (house_cost_of 39) ~printer:pp_int_opt );
+    ( "railroads, utilities, and Go have no house cost" >:: fun _ ->
+      List.iter
+        (fun i -> assert_equal None (house_cost_of i) ~printer:pp_int_opt)
+        [ 0; 5; 12 ] );
+    house_rent_test "Baltic, 1 house: 20" ~expected:20 ~houses:1
+      (all_to "A" [ 1; 3 ])
+      3;
+    house_rent_test "Baltic, 2 houses: 60" ~expected:60 ~houses:2
+      (all_to "A" [ 1; 3 ])
+      3;
+    house_rent_test "Baltic, 3 houses: 180" ~expected:180 ~houses:3
+      (all_to "A" [ 1; 3 ])
+      3;
+    house_rent_test "Baltic, 4 houses: 320" ~expected:320 ~houses:4
+      (all_to "A" [ 1; 3 ])
+      3;
+    house_rent_test "Baltic, hotel: 450" ~expected:450 ~houses:5
+      (all_to "A" [ 1; 3 ])
+      3;
+    house_rent_test "Boardwalk, hotel: 2000" ~expected:2000 ~houses:5
+      (all_to "A" [ 37; 39 ])
+      39;
+    house_rent_test "full set with no houses still doubles: Boardwalk 100"
+      ~expected:100 ~houses:0
+      (all_to "A" [ 37; 39 ])
+      39;
+    house_rent_test
+      "houses replace doubling: Park Place 1 house is 175, not 350"
+      ~expected:175 ~houses:1
+      (all_to "A" [ 37; 39 ])
+      37;
+    house_rent_test "houses on an unowned street charge nothing" ~expected:0
+      ~houses:3 [] 39;
+    ( "houses_of only affects the square it reports" >:: fun _ ->
+      (* Boardwalk has a hotel; Park Place has none, so it still doubles. *)
+      assert_equal 70
+        (Board.rent real_board
+           ~owner_of:(owners (all_to "A" [ 37; 39 ]))
+           ~houses_of:(fun j -> if j = 39 then 5 else 0)
+           ~dice_total:7 37)
+        ~printer:string_of_int );
+    accepts "a street without building data is still valid" (property_json "");
+    accepts "a street with valid building data"
+      (property_json
+         {|, "house_cost": 50, "house_rents": [10, 30, 90, 160, 250]|});
+    rejects "house_cost without house_rents"
+      (property_json {|, "house_cost": 50|});
+    rejects "house_rents without house_cost"
+      (property_json {|, "house_rents": [10, 30, 90, 160, 250]|});
+    rejects "only 4 house rents"
+      (property_json {|, "house_cost": 50, "house_rents": [10, 30, 90, 160]|});
+    rejects "6 house rents"
+      (property_json
+         {|, "house_cost": 50, "house_rents": [10, 30, 90, 160, 250, 300]|});
+    rejects "a negative house rent"
+      (property_json
+         {|, "house_cost": 50, "house_rents": [10, -30, 90, 160, 250]|});
+    rejects "house rents that decrease"
+      (property_json
+         {|, "house_cost": 50, "house_rents": [10, 90, 30, 160, 250]|});
+    rejects "house rents that are not a list"
+      (property_json {|, "house_cost": 50, "house_rents": 10|});
+    rejects "a negative house cost"
+      (property_json
+         {|, "house_cost": -50, "house_rents": [10, 30, 90, 160, 250]|});
+  ]
+
 let suite =
   "Board tests"
   >::: List.concat
@@ -337,6 +445,7 @@ let suite =
            railroad_rent_tests;
            utility_rent_tests;
            non_buyable_rent_tests;
+           house_tests;
          ]
 
 let () = run_test_tt_main suite
