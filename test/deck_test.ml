@@ -172,7 +172,54 @@ let parse_tests =
       | Error _ -> () );
   ]
 
+let goojf_count d = count (( = ) Deck.Get_out_of_jail_free) d
+
+let edge_tests =
+  [
+    rejects "negative repairs per_house"
+      (with_chance (card {|{ "kind": "repairs", "per_house": -25, "per_hotel": 100 }|}));
+    rejects "negative repairs per_hotel"
+      (with_chance (card {|{ "kind": "repairs", "per_house": 25, "per_hotel": -100 }|}));
+    rejects "negative collect_from_each"
+      (with_chance (card {|{ "kind": "collect_from_each", "amount": -10 }|}));
+    rejects "move_by given as a float"
+      (with_chance (card {|{ "kind": "move_by", "spaces": 1.5 }|}));
+    rejects "move_by given as a string"
+      (with_chance (card {|{ "kind": "move_by", "spaces": "3" }|}));
+    rejects "nearest without a target" (with_chance (card {|{ "kind": "nearest" }|}));
+    rejects "effect without a kind" (with_chance (card {|{ "amount": 5 }|}));
+    rejects "top-level JSON that is not an object" {|[ 1, 2 ]|};
+    ( "shuffling keeps exactly one Get Out of Jail Free card per deck" >:: fun _ ->
+      List.iter
+        (fun seed ->
+          assert_equal 1 (goojf_count (Deck.shuffle ~seed chance)) ~printer:pp_int;
+          assert_equal 1 (goojf_count (Deck.shuffle ~seed chest)) ~printer:pp_int)
+        [ 0; 1; 7; 42; 3110 ] );
+    ( "drawing all of Chance removes only its Get Out of Jail Free card" >:: fun _ ->
+      let drawn, after = draw_n 16 chance in
+      assert_equal (Deck.cards chance) drawn;
+      assert_equal 15 (Deck.size after) ~printer:pp_int;
+      assert_equal 0 (goojf_count after) ~printer:pp_int );
+    ( "a deck keeps cycling after its Get Out of Jail Free card is held" >:: fun _ ->
+      (* 15 cards remain, so drawing 15 more brings the first card back. *)
+      let first, _ = Deck.draw chance in
+      let _, after = draw_n 16 chance in
+      let _, after = draw_n 15 after in
+      let again, _ = Deck.draw after in
+      assert_equal first again );
+    ( "return_card rejects a card that is not Get Out of Jail Free" >:: fun _ ->
+      let top, rest = Deck.draw chance in
+      assert_raises
+        (Invalid_argument "Deck.return_card: not a Get Out of Jail Free card")
+        (fun () -> Deck.return_card top rest) );
+    ( "return_card leaves the deck unchanged when it rejects a card" >:: fun _ ->
+      let top, rest = Deck.draw chance in
+      (try ignore (Deck.return_card top rest) with Invalid_argument _ -> ());
+      assert_equal 16 (Deck.size rest) ~printer:pp_int );
+  ]
+
 let () =
   run_test_tt_main
     ("Deck tests"
-    >::: List.concat [ real_deck_tests; draw_tests; shuffle_tests; parse_tests ])
+    >::: List.concat
+           [ real_deck_tests; draw_tests; shuffle_tests; parse_tests; edge_tests ])

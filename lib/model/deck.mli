@@ -67,4 +67,5 @@ val draw : t -> card * t
 
 val return_card : card -> t -> t
 (** [return_card c d] puts a used Get Out of Jail Free card back on the bottom
-    of [d]. *)
+    of [d]. Raises [Invalid_argument] if [c] is not a Get Out of Jail Free
+    card. *)

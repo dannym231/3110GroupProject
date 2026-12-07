@@ -129,4 +129,7 @@ let draw = function
       if top.action = Get_out_of_jail_free then (top, rest)
       else (top, rest @ [ top ])
 
-let return_card c d = d @ [ c ]
+let return_card c d =
+  if c.action <> Get_out_of_jail_free then
+    invalid_arg "Deck.return_card: not a Get Out of Jail Free card"
+  else d @ [ c ]
