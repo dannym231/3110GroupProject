@@ -56,3 +56,8 @@
  (modules deck_test)
  (libraries ounit2 monopoly)
  (deps (glob_files_rec ../data/*)))
+
+(test
+ (name test_game_edge)
+ (modules test_game_edge)
+ (libraries ounit2 monopoly))

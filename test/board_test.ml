@@ -432,6 +432,55 @@ let house_tests =
          {|, "house_cost": -50, "house_rents": [10, 30, 90, 160, 250]|});
   ]
 
+(* ---------- edge cases ---------- House counts outside 1-5 fall back to the
+   no-houses rule, as board.mli documents. *)
+
+(** A board with one street that has no building data: 0 Go | 1 Plain (group
+    p, rent 7). *)
+let plain_board =
+  match
+    Board.of_string
+      {|{ "squares": [ { "name": "Go", "kind": "go" },
+          { "name": "Plain", "kind": "property", "group": "p", "price": 10, "rent": 7 } ] }|}
+  with
+  | Ok b -> b
+  | Error e -> failwith e
+
+let edge_tests =
+  [
+    house_rent_test "6 houses is treated as none: Baltic doubles to 8"
+      ~expected:8 ~houses:6
+      (all_to "A" [ 1; 3 ])
+      3;
+    house_rent_test "-1 houses is treated as none: Baltic alone is 4"
+      ~expected:4 ~houses:(-1) [ (3, "A") ] 3;
+    ( "houses on a street with no building data charge base rent" >:: fun _ ->
+      (* Plain is the whole group "p", so base rent doubles to 14. *)
+      assert_equal 14
+        (Board.rent plain_board ~owner_of:(owners [ (1, "A") ])
+           ~houses_of:(fun _ -> 3)
+           ~dice_total:7 1)
+        ~printer:string_of_int );
+    ( "a street with no building data has no house cost" >:: fun _ ->
+      assert_equal None
+        (Board.house_cost (Board.square plain_board 1))
+        ~printer:pp_int_opt );
+    rejects "house rents that are not integers"
+      (property_json
+         {|, "house_cost": 50, "house_rents": [10, 30.5, 90, 160, 250]|});
+    rejects "house rents given as strings"
+      (property_json
+         {|, "house_cost": 50, "house_rents": ["10", "30", "90", "160", "250"]|});
+    rejects "a house cost that is not an integer"
+      (property_json
+         {|, "house_cost": "50", "house_rents": [10, 30, 90, 160, 250]|});
+    rejects "top-level JSON that is not an object" {|[ 1, 2, 3 ]|};
+    rejects "squares that is not a list" {|{ "squares": 5 }|};
+    accepts "equal house rents count as non-decreasing"
+      (property_json
+         {|, "house_cost": 50, "house_rents": [10, 10, 10, 10, 10]|});
+  ]
+
 let suite =
   "Board tests"
   >::: List.concat
@@ -446,6 +495,7 @@ let suite =
            utility_rent_tests;
            non_buyable_rent_tests;
            house_tests;
+           edge_tests;
          ]
 
 let () = run_test_tt_main suite

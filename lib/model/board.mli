@@ -63,9 +63,10 @@ val rent :
     owned square [i]. [houses_of i] is 0-4 houses, or 5 for a hotel, and
     defaults to 0. A street with no houses charges base rent, doubled when one
     owner holds the whole color group. A street with houses charges the matching
-    entry from its building data, with no doubling. Railroads charge 25, 50,
-    100, or 200 by how many the owner holds. Utilities charge 4x the dice, or
-    10x if the owner holds both. Returns 0 if [i] is unowned or not buyable. *)
+    entry from its building data, with no doubling. A house count outside 1-5,
+    or any count on a street with no building data, is treated as no houses.
+    Railroads charge 25, 50, 100, or 200 by how many the owner holds. Utilities
+    charge 4x the dice, or 10x if the owner holds both. Returns 0 if [i] is unowned or not buyable. *)
 
 val house_cost : square -> int option
 (** Cost of one house (or of the hotel) on this street, or [None] if it can't be
