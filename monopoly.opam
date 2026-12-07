@@ -12,7 +12,8 @@ bug-reports: "https://github.com/username/reponame/issues"
 depends: [
   "dune" {>= "3.21"}
   "ocaml"
-  "ansi-terminal"
+  "ANSITerminal"
+  "ounit2" {with-test}
   "yojson"
   "lwt"
   "conduit-lwt-unix"

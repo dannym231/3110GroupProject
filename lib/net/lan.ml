@@ -31,6 +31,8 @@ and error =
   | Disconnected of string
   | Ended of string
 
+exception Join_error of error
+
 type link = {
   mutex : Mutex.t;
   mutable gen : int;
@@ -320,8 +322,7 @@ let rec session (server : server) (guest : guest) client =
 let send_text send raw = send (text_frame raw)
 
 let rec read_first client send =
-  Lwt_unix.with_timeout request_timeout (fun () -> Client.recv client)
-  >>= fun frame ->
+  Client.recv client >>= fun frame ->
   match frame.Frame.opcode with
   | Frame.Opcode.Text -> Lwt.return (`Text frame.Frame.content)
   | Frame.Opcode.Ping ->
@@ -334,7 +335,8 @@ let reject_handshake send reason =
 
 let handshake server client =
   let send = make_sender (fun frame -> Client.send client frame) in
-  read_first client send >>= function
+  Lwt_unix.with_timeout request_timeout (fun () -> read_first client send)
+  >>= function
   | `Close -> Lwt.return_unit
   | `Text raw -> (
       match Protocol.decode_request raw with
@@ -345,13 +347,19 @@ let handshake server client =
               | Ok (player, phase) ->
                   let guest = { id = player; send; gone = false } in
                   Hashtbl.replace server.guests player guest;
-                  send_text send
-                    (Protocol.encode_response (Joined (player, phase)))
-                  >>= fun () ->
-                  fanout server ~except:player phase >|= fun () -> Some guest)
+                  Lwt.catch
+                    (fun () ->
+                      send_text send
+                        (Protocol.encode_response (Joined (player, phase)))
+                      >>= fun () ->
+                      fanout server ~except:player phase >|= fun () -> Some guest)
+                    (fun _ -> drop server guest >|= fun () -> None))
           >>= (function
           | None -> Lwt.return_unit
-          | Some guest -> session server guest client)
+          | Some guest ->
+              Lwt.finalize
+                (fun () -> session server guest client)
+                (fun () -> drop server guest))
       | Ok _ ->
           reject_handshake send "Join the game before sending requests."
       | Error reason -> reject_handshake send reason)
@@ -435,6 +443,10 @@ let rec read_guest link gen conn finish joined =
               else read_guest link gen conn finish joined)
       | _ -> read_guest link gen conn finish joined
 
+let join_error = function
+  | Join_error error -> error
+  | exn -> Disconnected (connection_error exn)
+
 let connect_guest link address port name =
   let ready, wake = Lwt.wait () in
   let joined = { woken = ref false; wake; done_ = ref false } in
@@ -442,6 +454,7 @@ let connect_guest link address port name =
     protect_link link (fun () ->
         link.gen <- link.gen + 1;
         link.handshake <- None;
+        link.phase <- None;
         link.failure <- None;
         Hashtbl.clear link.waiters;
         link.gen)
@@ -454,17 +467,34 @@ let connect_guest link address port name =
           Websocket_lwt_unix.connect mode uri)
       >>= fun conn ->
       let send = make_sender (fun frame -> Websocket_lwt_unix.write conn frame) in
+      let close () =
+        Lwt.catch
+          (fun () -> Websocket_lwt_unix.close_transport conn)
+          (fun _ -> Lwt.return_unit)
+      in
       protect_link link (fun () ->
           if link.gen = gen then (
             link.send <- (fun raw -> send (text_frame raw));
-            link.close <- (fun () -> Websocket_lwt_unix.close_transport conn)));
+            link.close <- close));
       Lwt.async (fun () ->
-          read_guest link gen conn send joined >>= fun () -> Lwt.return_unit);
-      send (text_frame (Protocol.encode_request (Join name))) >>= fun () ->
-      ready >>= function
-      | Ok () -> Lwt.return_unit
-      | Error (Rejected reason | Disconnected reason | Ended reason) ->
-          Lwt.fail (Failure reason));
+          Lwt.catch
+            (fun () -> read_guest link gen conn send joined)
+            (fun exn ->
+              let error = join_error exn in
+              fail_link link gen error;
+              finish_once joined.woken joined.wake (Error error);
+              close ()));
+      Lwt.catch
+        (fun () ->
+          Lwt_unix.with_timeout request_timeout (fun () ->
+              send (text_frame (Protocol.encode_request (Join name)))
+              >>= fun () -> ready)
+          >>= function
+          | Ok () -> Lwt.return_unit
+          | Error error -> Lwt.fail (Join_error error))
+        (fun exn ->
+          fail_link link gen (join_error exn);
+          close () >>= fun () -> Lwt.fail exn));
   match protect_link link (fun () -> link.handshake) with
   | Some (Ok (player, phase)) -> (player, phase)
   | Some (Error (Rejected reason | Disconnected reason | Ended reason)) ->
@@ -554,7 +584,12 @@ let host ~addr ~port ~board ~roll ~name ?decks ?seed () =
 
 let join ~address ~port ~name =
   let link = new_link () in
-  let player, _ = connect_guest link address port name in
+  let player, _ =
+    try connect_guest link address port name with
+    | Join_error (Rejected reason | Disconnected reason | Ended reason) ->
+        failwith reason
+    | Lwt_unix.Timeout -> failwith "Timed out waiting for the other player."
+  in
   {
     player;
     role = Guest { address; port; name; link };
@@ -575,14 +610,13 @@ let reconnect t =
             t.player <- player;
             Ok phase
           with
-          | Failure reason
+          | Join_error (Rejected reason)
             when n > 0
                  && String.ends_with ~suffix:" is already in the room." reason
             ->
               Thread.delay 0.05;
               attempt (n - 1)
-          | Failure reason -> Error (Rejected reason)
-          | exn -> Error (Disconnected (connection_error exn))
+          | exn -> Error (join_error exn)
         in
         attempt 20
 

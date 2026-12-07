@@ -21,7 +21,8 @@
  (description "A longer description")
  (depends
   ocaml
-  ansi-terminal
+  ANSITerminal
+  (ounit2 :with-test)
   yojson
   lwt
   conduit-lwt-unix
