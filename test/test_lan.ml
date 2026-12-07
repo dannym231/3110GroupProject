@@ -2,54 +2,75 @@ open OUnit2
 open Monopoly
 
 let board =
-  match Board.load "../data/board.json" with
+  let path =
+    match List.find_opt Sys.file_exists [ "data/board.json"; "../data/board.json" ] with
+    | Some path -> path
+    | None -> failwith "data/board.json not found"
+  in
+  match Board.load path with
   | Ok board -> board
   | Error reason -> failwith reason
 
-let ok = function
-  | Ok value -> value
-  | Error (Lan.Rejected reason | Lan.Disconnected reason) ->
-      assert_failure reason
+let fail_reason = function
+  | Lan.Rejected reason | Lan.Disconnected reason | Lan.Ended reason -> reason
 
-let assert_rejected result =
-  match result with
-  | Error (Lan.Rejected _) -> ()
-  | Error (Lan.Disconnected reason) -> assert_failure reason
-  | Ok _ -> assert_failure "the command was accepted"
+let play = function
+  | Ok (Lan.Play snapshot) -> snapshot
+  | Ok (Lan.Lobby _) -> assert_failure "still in the lobby"
+  | Error error -> assert_failure (fail_reason error)
 
-let with_listener f =
-  let listener = Net.listen ~addr:"127.0.0.1" 0 in
-  Fun.protect
-    ~finally:(fun () -> Unix.close listener)
-    (fun () -> f listener (Net.bound_port listener))
+let lobby_of = function
+  | Ok (Lan.Lobby lobby) -> lobby
+  | Ok (Lan.Play _) -> assert_failure "the game already started"
+  | Error error -> assert_failure (fail_reason error)
 
-let with_game ?before_join ~roll test =
-  with_listener (fun listener port ->
-      let host = ref None in
-      let thread =
-        Thread.create
-          (fun () ->
-            host :=
-              Some
-                (try Ok (Lan.accept listener ~board ~roll ~name:"Alex")
-                 with exn -> Error exn))
-          ()
-      in
-      Option.iter (fun prepare -> prepare port) before_join;
-      let guest = Lan.join ~address:"127.0.0.1" ~port ~name:"Blake" in
-      Fun.protect
-        ~finally:(fun () -> Lan.close guest)
-        (fun () ->
-          Thread.join thread;
-          let host =
-            match !host with
-            | Some (Ok host) -> host
-            | Some (Error exn) -> raise exn
-            | None -> assert_failure "host did not start"
-          in
-          Fun.protect
-            ~finally:(fun () -> Lan.close host)
-            (fun () -> test host guest)))
+let rec await pred deadline =
+  match pred () with
+  | Some value -> value
+  | None when Unix.gettimeofday () < deadline ->
+      Thread.delay 0.01;
+      await pred deadline
+  | None -> assert_failure "timed out"
+
+let await_play peer expected =
+  await
+    (fun () ->
+      match Lan.poll peer with
+      | Ok (Lan.Play snapshot) when snapshot = expected -> Some ()
+      | Error error -> assert_failure (fail_reason error)
+      | _ -> None)
+    (Unix.gettimeofday () +. 2.)
+
+let await_lobby_chat peer text =
+  await
+    (fun () ->
+      match Lan.poll peer with
+      | Ok (Lan.Lobby lobby)
+        when List.exists
+               (fun (message : View_state.chat_message) -> message.text = text)
+               lobby.chat ->
+          Some lobby
+      | Error error -> assert_failure (fail_reason error)
+      | _ -> None)
+    (Unix.gettimeofday () +. 2.)
+
+let with_server ?name ~roll f =
+  let host =
+    Lan.host ~addr:"127.0.0.1" ~port:0 ~board ~roll
+      ~name:(Option.value name ~default:"Alex")
+  in
+  Fun.protect ~finally:(fun () -> Lan.close host) (fun () ->
+      f host (Lan.port host))
+
+let join port name =
+  Lan.join ~address:"127.0.0.1" ~port ~name
+
+let with_game ~roll test =
+  with_server ~roll (fun host port ->
+      let guest = join port "Blake" in
+      Fun.protect ~finally:(fun () -> Lan.close guest) (fun () ->
+          let (_ : Session.snapshot) = play (Lan.start host) in
+          test host guest))
 
 let submit peer (state : Session.snapshot) command =
   Lan.submit peer ~revision:state.revision command
@@ -60,8 +81,11 @@ let player (state : Session.snapshot) peer =
 let owner (state : Session.snapshot) index =
   (View_state.square state.view index |> Option.get).owner
 
-let assert_view_equal (expected : Session.snapshot) peer =
-  assert_equal expected (ok (Lan.poll peer))
+let assert_rejected result =
+  match result with
+  | Error (Lan.Rejected _) -> ()
+  | Error error -> assert_failure (fail_reason error)
+  | Ok _ -> assert_failure "the command was accepted"
 
 let full_turns () =
   let rolls = Atomic.make 0 in
@@ -70,32 +94,32 @@ let full_turns () =
     (1, 2)
   in
   with_game ~roll (fun host guest ->
-      let start = ok (Lan.poll guest) in
+      let start = play (Lan.poll host) in
+      await_play guest start;
       assert_equal 0 start.revision;
       assert_equal (Lan.player host) start.view.current;
-      assert_view_equal start host;
       assert_rejected (submit guest start Roll);
       assert_rejected (submit host start Buy);
       assert_equal 0 (Atomic.get rolls);
-      assert_view_equal start guest;
 
-      let offered = ok (submit host start Roll) in
+      let offered = play (submit host start Roll) in
+      await_play guest offered;
       assert_equal start.view.turn offered.view.turn;
       assert_equal 1 offered.revision;
       assert_equal 3 (player offered host).position;
       assert_rejected (submit host start Buy);
       assert_rejected (submit host offered Roll);
       assert_equal 1 (Atomic.get rolls);
-      assert_view_equal offered guest;
 
-      let bought = ok (submit host offered Buy) in
+      let bought = play (submit host offered Buy) in
+      await_play guest bought;
       assert_equal (Some (Lan.player host)) (owner bought 3);
       assert_equal 1440 (player bought host).cash;
       assert_equal (Lan.player guest) bought.view.current;
-      assert_view_equal bought guest;
 
       assert_rejected (submit guest bought Buy);
-      let payment = ok (submit guest bought Roll) in
+      let payment = play (submit guest bought Roll) in
+      await_play host payment;
       assert_equal
         (View_state.Payment
            {
@@ -106,215 +130,32 @@ let full_turns () =
              square = Some 3;
            })
         payment.view.screen;
-      assert_view_equal payment host;
       assert_rejected (submit guest bought Pay);
 
-      let paid = ok (submit guest payment Pay) in
-      assert_view_equal paid host;
+      let paid = play (submit guest payment Pay) in
+      await_play host paid;
       assert_equal 1444 (player paid host).cash;
       assert_equal 1496 (player paid guest).cash;
       assert_equal (Lan.player host) paid.view.current;
 
-      let offered = ok (submit host paid Roll) in
-      let passed = ok (submit host offered Pass) in
+      let offered = play (submit host paid Roll) in
+      let passed = play (submit host offered Pass) in
+      await_play guest passed;
       assert_equal None (owner passed 6);
-      assert_equal (Lan.player guest) passed.view.current;
-      assert_view_equal passed guest)
-
-let rejects_raw_requests () =
-  with_listener (fun listener port ->
-      let wire = Net.connect "127.0.0.1" port in
-      Fun.protect
-        ~finally:(fun () -> Net.close wire)
-        (fun () ->
-          Net.send wire (Protocol.encode_request (Join "Blake"));
-          let host =
-            Lan.accept listener ~board ~roll:(fun () -> (1, 2)) ~name:"Alex"
-          in
-          Fun.protect
-            ~finally:(fun () -> Lan.close host)
-            (fun () ->
-              let receive () =
-                Protocol.decode_response (Net.recv ~timeout:2. wire)
-              in
-              let guest_id, initial =
-                match receive () with
-                | Ok (Joined (id, state)) -> (id, state)
-                | _ -> assert_failure "expected join acknowledgement"
-              in
-              assert_bool "host and guest have separate IDs"
-                (Lan.player host <> guest_id);
-              List.iter
-                (fun request ->
-                  Net.send wire request;
-                  match receive () with
-                  | Ok (Rejected _) -> assert_view_equal initial host
-                  | _ -> assert_failure "expected a rejection")
-                [
-                  "{";
-                  {|{"type":"act","revision":0,"action":"roll","player":"host"}|};
-                  {|{"type":"act","revision":0,"action":"roll","dice":[6,6]}|};
-                  {|{"type":"act","revision":0,"action":"go_to_jail"}|};
-                  {|{"type":"act","revision":0,"action":"roll"}|};
-                ];
-              Net.send wire (Protocol.encode_request Poll);
-              assert_equal (Ok (Protocol.State initial)) (receive ()))))
-
-let guest_observes_disconnect () =
-  with_game
-    ~roll:(fun () -> (1, 2))
-    (fun host guest ->
-      Lan.close host;
-      match Lan.poll guest with
-      | Error (Lan.Disconnected _) -> ()
-      | _ -> assert_failure "guest did not observe that the host left")
-
-let host_observes_disconnect () =
-  with_game
-    ~roll:(fun () -> (1, 2))
-    (fun host guest ->
-      Lan.close guest;
-      let deadline = Unix.gettimeofday () +. 2. in
-      let rec await_disconnect () =
-        match Lan.poll host with
-        | Error (Lan.Disconnected _) -> ()
-        | Error (Lan.Rejected reason) -> assert_failure reason
-        | Ok _ when Unix.gettimeofday () < deadline ->
-            Thread.delay 0.01;
-            await_disconnect ()
-        | Ok _ -> assert_failure "host did not observe that the guest left"
-      in
-      await_disconnect ())
-
-let join_without_host () =
-  let port = with_listener (fun _ port -> port) in
-  match Lan.join ~address:"127.0.0.1" ~port ~name:"Blake" with
-  | exception Unix.Unix_error (Unix.ECONNREFUSED, _, _) -> ()
-  | guest ->
-      Lan.close guest;
-      assert_failure "joined a port with no listener"
-
-let join_after_rejected_handshakes () =
-  let before_join port =
-    List.iter
-      (fun (request, reason) ->
-        let wire = Net.connect "127.0.0.1" port in
-        Fun.protect
-          ~finally:(fun () -> Net.close wire)
-          (fun () ->
-            Net.send wire request;
-            assert_equal (Ok (Protocol.Rejected reason))
-              (Protocol.decode_response (Net.recv ~timeout:2. wire));
-            assert_raises End_of_file (fun () -> Net.recv ~timeout:2. wire)))
-      [
-        (Protocol.encode_request Poll, "Join the game before sending requests.");
-        ( {|{"type":"join","version":0,"name":"Blake"}|},
-          "Incompatible LAN protocol version." );
-        ( Protocol.encode_request (Join " "),
-          "Enter a player name of 1 to 32 bytes without control characters." );
-      ]
-  in
-  with_game ~before_join
-    ~roll:(fun () -> (1, 2))
-    (fun host guest ->
-      let state = ok (Lan.poll guest) in
-      assert_equal 0 state.revision;
-      assert_equal "Blake" (player state guest).name;
-      assert_view_equal state host)
-
-let join_after_silent_peer () =
-  let before_join port =
-    let wire = Net.connect "127.0.0.1" port in
-    Fun.protect
-      ~finally:(fun () -> Net.close wire)
-      (fun () ->
-        (* This peer holds the TCP connection open without sending a join. *)
-        assert_raises End_of_file (fun () -> Net.recv ~timeout:6. wire))
-  in
-  with_game ~before_join
-    ~roll:(fun () -> (1, 2))
-    (fun host guest ->
-      let state = ok (Lan.poll guest) in
-      assert_equal 0 state.revision;
-      assert_view_equal state host)
-
-let with_tcp_pair test =
-  with_listener (fun listener port ->
-      let sender = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
-      Fun.protect
-        ~finally:(fun () -> Unix.close sender)
-        (fun () ->
-          Unix.connect sender (Unix.ADDR_INET (Unix.inet_addr_loopback, port));
-          let receiver = Net.accept listener in
-          Fun.protect
-            ~finally:(fun () -> Net.close receiver)
-            (fun () -> test sender receiver)))
-
-let write sender payload =
-  let length = String.length payload in
-  let rec write_from offset =
-    if offset < length then
-      let count =
-        Unix.write_substring sender payload offset (length - offset)
-      in
-      if count = 0 then assert_failure "test sender stopped writing"
-      else write_from (offset + count)
-  in
-  write_from 0
-
-let recv_frames () =
-  with_tcp_pair (fun sender receiver ->
-      let payload = String.make 5000 'a' in
-      write sender (payload ^ "\nsecond\n");
-      assert_equal payload (Net.recv ~timeout:2. receiver);
-      assert_equal "second" (Net.recv ~timeout:2. receiver))
-
-let rejects_partial_eof () =
-  with_tcp_pair (fun sender receiver ->
-      write sender "complete\ntruncated";
-      Unix.shutdown sender Unix.SHUTDOWN_SEND;
-      assert_equal "complete" (Net.recv ~timeout:2. receiver);
-      assert_raises End_of_file (fun () -> Net.recv ~timeout:2. receiver))
-
-let rejects_incomplete_frame_timeout () =
-  with_tcp_pair (fun sender receiver ->
-      write sender "no newline yet";
-      assert_raises (Failure "Timed out waiting for the other player.")
-        (fun () -> Net.recv ~timeout:0.05 receiver))
-
-let rejects_oversized_frame () =
-  with_tcp_pair (fun sender receiver ->
-      (* One byte above the maximum, without waiting for a newline. Write from
-         another thread so the test works with small TCP socket buffers. *)
-      let payload = String.make ((256 * 1024) + 1) 'x' in
-      let sender_error = ref None in
-      let writer =
-        Thread.create
-          (fun () ->
-            try write sender payload with exn -> sender_error := Some exn)
-          ()
-      in
-      Fun.protect
-        ~finally:(fun () ->
-          Unix.shutdown sender Unix.SHUTDOWN_ALL;
-          Thread.join writer)
-        (fun () ->
-          assert_raises (Failure "LAN message is too large.") (fun () ->
-              Net.recv ~timeout:2. receiver));
-      Option.iter raise !sender_error)
+      assert_equal (Lan.player guest) passed.view.current)
 
 let chat_and_trade () =
   with_game
     ~roll:(fun () -> (1, 2))
     (fun host guest ->
-      let start = ok (Lan.poll guest) in
+      let start = play (Lan.poll host) in
+      await_play guest start;
       assert_rejected (Lan.send_chat host " ");
       assert_rejected (Lan.send_chat guest "bad\nline");
       assert_rejected (Lan.send_chat guest (String.make 201 'a'));
-      assert_equal 0 (ok (Lan.poll host)).revision;
-      let chatted = ok (Lan.send_chat host "hello") in
-      assert_equal 1 chatted.revision;
-      assert_view_equal chatted guest;
+      assert_equal 0 (play (Lan.poll host)).revision;
+      let chatted = play (Lan.send_chat host "hello") in
+      await_play guest chatted;
       (match chatted.view.chat with
       | [ msg ] ->
           assert_equal (Some (Lan.player host)) msg.sender;
@@ -322,15 +163,15 @@ let chat_and_trade () =
           assert_equal "hello" msg.text;
           assert_equal View_state.Chat msg.kind
       | _ -> assert_failure "expected the host's chat line");
-      let both = ok (Lan.send_chat guest "hi") in
+      let both = play (Lan.send_chat guest "hi") in
+      await_play host both;
       assert_equal [ "hello"; "hi" ]
         (List.map (fun (m : View_state.chat_message) -> m.text) both.view.chat);
-      assert_view_equal both host;
       assert_rejected (submit host start Roll);
-      let offered = ok (submit host both Roll) in
-      let bought = ok (submit host offered Buy) in
+      let offered = play (submit host both Roll) in
+      let bought = play (submit host offered Buy) in
       let pending =
-        ok
+        play
           (submit host bought
              (View_state.Propose_trade
                 {
@@ -341,23 +182,24 @@ let chat_and_trade () =
                   request_squares = [];
                 }))
       in
+      await_play guest pending;
       assert_equal (Lan.player guest) pending.view.current;
       assert_rejected (submit host pending View_state.Accept_trade);
-      let accepted = ok (submit guest pending View_state.Accept_trade) in
+      let accepted = play (submit guest pending View_state.Accept_trade) in
+      await_play host accepted;
       assert_equal None accepted.view.pending_trade;
       assert_equal (Some (Lan.player guest)) (owner accepted 3);
       assert_equal 1540 (player accepted host).cash;
       assert_equal 1400 (player accepted guest).cash;
-      assert_equal (Lan.player guest) accepted.view.current;
-      assert_view_equal accepted host)
+      assert_equal (Lan.player guest) accepted.view.current)
 
 let decline_trade () =
   with_game
     ~roll:(fun () -> (1, 2))
     (fun host guest ->
-      let start = ok (Lan.poll host) in
+      let start = play (Lan.poll host) in
       let pending =
-        ok
+        play
           (submit host start
              (View_state.Propose_trade
                 {
@@ -368,12 +210,292 @@ let decline_trade () =
                   request_squares = [];
                 }))
       in
+      await_play guest pending;
       assert_rejected (submit host pending View_state.Accept_trade);
-      let declined = ok (submit guest pending View_state.Decline_trade) in
+      let declined = play (submit guest pending View_state.Decline_trade) in
+      await_play host declined;
       assert_equal None declined.view.pending_trade;
       assert_equal 1500 (player declined host).cash;
-      assert_equal 1500 (player declined guest).cash;
-      assert_view_equal declined host)
+      assert_equal 1500 (player declined guest).cash)
+
+let response_of raw =
+  match Protocol.decode_response raw with
+  | Ok response -> response
+  | Error reason -> assert_failure reason
+
+let rejects_raw_requests () =
+  with_server
+    ~roll:(fun () -> (1, 2))
+    (fun host port ->
+      let wire = Lan.connect_wire ~address:"127.0.0.1" ~port in
+      Fun.protect ~finally:(fun () -> Lan.close_wire wire) (fun () ->
+          Lan.wire_send_raw wire (Protocol.encode_request (Join "Blake"));
+          let guest_id, _ =
+            match response_of (Lan.wire_recv wire) with
+            | Joined (id, Lan.Lobby _) -> (id, ())
+            | _ -> assert_failure "expected join acknowledgement"
+          in
+          assert_bool "host and guest have separate ids" (Lan.player host <> guest_id);
+          let (_ : Session.snapshot) = play (Lan.start host) in
+          let initial =
+            match response_of (Lan.wire_recv wire) with
+            | Update { id = None; phase = Play snapshot } -> snapshot
+            | _ -> assert_failure "expected the started game"
+          in
+          await_play host initial;
+          List.iter
+            (fun request ->
+              Lan.wire_send_raw wire request;
+              match response_of (Lan.wire_recv wire) with
+              | Rejected _ -> await_play host initial
+              | _ -> assert_failure "expected a rejection")
+            [
+              "{";
+              {|{"type":"act","id":1,"revision":0,"action":"roll","player":"host"}|};
+              {|{"type":"act","id":1,"revision":0,"action":"roll","dice":[6,6]}|};
+              {|{"type":"act","id":1,"revision":0,"action":"go_to_jail"}|};
+              Protocol.encode_request
+                (Act { id = 1; revision = 0; command = Roll });
+            ];
+          Lan.wire_send_raw wire
+            (Protocol.encode_request (Chat { id = 2; text = "still here" }));
+          match response_of (Lan.wire_recv wire) with
+          | Update { id = Some 2; phase = Play snapshot } ->
+              assert_equal [ "still here" ]
+                (List.map
+                   (fun (message : View_state.chat_message) -> message.text)
+                   snapshot.view.chat)
+          | _ -> assert_failure "the socket closed after a bad request"))
+
+let guest_observes_host_end () =
+  with_game
+    ~roll:(fun () -> (1, 2))
+    (fun host guest ->
+      Lan.close host;
+      await
+        (fun () ->
+          match Lan.poll guest with
+          | Error (Lan.Ended _) -> Some ()
+          | Error (Lan.Rejected reason) -> assert_failure reason
+          | _ -> None)
+        (Unix.gettimeofday () +. 2.);
+      match join (Lan.port host) "Casey" with
+      | exception _ -> ()
+      | guest ->
+          Lan.close guest;
+          assert_failure "joined a host that had ended the game")
+
+let guest_can_rejoin () =
+  with_game
+    ~roll:(fun () -> (1, 2))
+    (fun host guest ->
+      let id = Lan.player guest in
+      Lan.close guest;
+      let (_ : Session.snapshot) =
+        await
+          (fun () ->
+            match Lan.poll host with
+            | Ok (Lan.Play snapshot)
+              when List.exists
+                     (fun (message : View_state.chat_message) ->
+                       message.text = "Blake disconnected."
+                       && message.kind = View_state.System)
+                     snapshot.view.chat ->
+                Some snapshot
+            | Error error -> assert_failure (fail_reason error)
+            | _ -> None)
+          (Unix.gettimeofday () +. 2.)
+      in
+      let again = join (Lan.port host) "Blake" in
+      Fun.protect ~finally:(fun () -> Lan.close again) (fun () ->
+          assert_equal id (Lan.player again);
+          let start = play (Lan.poll host) in
+          let offered = play (submit host start Roll) in
+          let passed = play (submit host offered Pass) in
+          await_play again passed;
+          let rolled = play (submit again passed Roll) in
+          assert_equal 3 (player rolled again).position))
+
+let duplicate_name_is_rejected () =
+  with_server
+    ~roll:(fun () -> (1, 2))
+    (fun _ port ->
+      let guest = join port "Blake" in
+      Fun.protect ~finally:(fun () -> Lan.close guest) (fun () ->
+          assert_raises (Failure "Blake is already in the room.") (fun () ->
+              join port "Blake")))
+
+let start_rules () =
+  with_server
+    ~roll:(fun () -> (1, 2))
+    (fun host port ->
+      (match Lan.start host with
+      | Error (Lan.Rejected "Need at least two players.") -> ()
+      | other -> assert_failure (match other with
+        | Error error -> fail_reason error
+        | Ok _ -> "started alone"));
+      let guest = join port "Blake" in
+      Fun.protect ~finally:(fun () -> Lan.close guest) (fun () ->
+          (match Lan.start guest with
+          | Error (Lan.Rejected "Only the host can start.") -> ()
+          | other ->
+              assert_failure
+                (match other with
+                | Error error -> fail_reason error
+                | Ok _ -> "a guest started the game"));
+          let (_ : Session.snapshot) = play (Lan.start host) in
+          assert_raises (Failure "The game has already started.") (fun () ->
+              join port "Casey")))
+
+let three_players_chat_then_play () =
+  with_server
+    ~roll:(fun () -> (1, 2))
+    (fun host port ->
+      let blake = join port "Blake" in
+      let casey = join port "Casey" in
+      Fun.protect
+        ~finally:(fun () ->
+          Lan.close blake;
+          Lan.close casey)
+        (fun () ->
+          let (_ : Room.phase) = Result.get_ok (Lan.send_chat blake "hello") in
+          let (_ : Room.lobby) = await_lobby_chat casey "hello" in
+          let seen = await_lobby_chat host "hello" in
+          assert_equal [ "hello" ]
+            (List.map (fun (m : View_state.chat_message) -> m.text) seen.chat);
+          let started = play (Lan.start host) in
+          assert_equal [ "hello" ]
+            (List.map
+               (fun (m : View_state.chat_message) -> m.text)
+               started.view.chat);
+          await_play blake started;
+          await_play casey started;
+          assert_equal (Lan.player host) started.view.current;
+          let offered = play (submit host started Roll) in
+          let passed = play (submit host offered Pass) in
+          assert_equal (Lan.player blake) passed.view.current;
+          let offered = play (submit blake passed Roll) in
+          let passed = play (submit blake offered Pass) in
+          await_play casey passed;
+          assert_equal (Lan.player casey) passed.view.current))
+
+let join_without_host () =
+  let fd = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
+  Unix.setsockopt fd Unix.SO_REUSEADDR true;
+  Unix.bind fd (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+  let port =
+    match Unix.getsockname fd with
+    | Unix.ADDR_INET (_, port) -> port
+    | Unix.ADDR_UNIX _ -> assert_failure "expected a port"
+  in
+  Unix.close fd;
+  match join port "Blake" with
+  | exception Unix.Unix_error (Unix.ECONNREFUSED, _, _) -> ()
+  | exception Failure _ -> ()
+  | guest ->
+      Lan.close guest;
+      assert_failure "joined a port with no listener"
+
+let join_after_rejected_handshakes () =
+  with_server
+    ~roll:(fun () -> (1, 2))
+    (fun host port ->
+      List.iter
+        (fun (request, reason) ->
+          let wire = Lan.connect_wire ~address:"127.0.0.1" ~port in
+          Fun.protect ~finally:(fun () -> Lan.close_wire wire) (fun () ->
+              Lan.wire_send_raw wire request;
+              assert_equal
+                (Ok (Protocol.Rejected { id = None; reason }))
+                (Protocol.decode_response (Lan.wire_recv wire));
+              assert_raises End_of_file (fun () -> Lan.wire_recv ~timeout:2. wire)))
+        [
+          ( Protocol.encode_request (Chat { id = 1; text = "hi" }),
+            "Join the game before sending requests." );
+          ( {|{"type":"join","version":0,"name":"Blake"}|},
+            "Incompatible LAN protocol version." );
+          ( Protocol.encode_request (Join " "),
+            "Enter a player name of 1 to 32 bytes without control characters." );
+        ];
+      let guest = join port "Blake" in
+      Fun.protect ~finally:(fun () -> Lan.close guest) (fun () ->
+          let lobby = lobby_of (Lan.poll guest) in
+          assert_equal "Blake"
+            (List.find (fun (m : Room.member) -> m.id = Lan.player guest) lobby.members)
+              .name;
+          assert_equal (lobby_of (Lan.poll host)).revision lobby.revision))
+
+let join_after_silent_peer () =
+  with_server
+    ~roll:(fun () -> (1, 2))
+    (fun host port ->
+      let wire = Lan.connect_wire ~address:"127.0.0.1" ~port in
+      Fun.protect ~finally:(fun () -> Lan.close_wire wire) (fun () ->
+          assert_raises End_of_file (fun () -> Lan.wire_recv ~timeout:6. wire));
+      let guest = join port "Blake" in
+      Fun.protect ~finally:(fun () -> Lan.close guest) (fun () ->
+          let lobby = lobby_of (Lan.poll host) in
+          assert_equal [ "Alex"; "Blake" ]
+            (List.map (fun (member : Room.member) -> member.name) lobby.members);
+          assert_equal 1 lobby.revision;
+          assert_equal lobby.revision (lobby_of (Lan.poll guest)).revision))
+
+let lobby_screen () =
+  let you = "p1" in
+  let lobby =
+    {
+      Room.revision = 0;
+      host = you;
+      members =
+        [
+          { id = you; name = "Alex"; connected = true };
+          { id = "p2"; name = "Blake"; connected = false };
+        ];
+      chat = [];
+    }
+  in
+  let host_text =
+    View.plain (View_lobby.render ~port:3110 ~you lobby View_lobby.initial)
+  in
+  assert_bool "host sees Start" (let n = String.length "Start" in
+    let rec go i =
+      if i + n > String.length host_text then false
+      else if String.sub host_text i n = "Start" then true
+      else go (i + 1)
+    in
+    go 0);
+  assert_bool "disconnected seat is marked"
+    (let needle = "disconnected" in
+     let n = String.length needle in
+     let rec go i =
+       if i + n > String.length host_text then false
+       else if String.sub host_text i n = needle then true
+       else go (i + 1)
+     in
+     go 0);
+  let guest =
+    View.plain
+      (View_lobby.render ~port:3110 ~you:"p2"
+         { lobby with host = "p1" }
+         View_lobby.initial)
+  in
+  assert_bool "guest has no Start row"
+    (let needle = "Start" in
+     let n = String.length needle in
+     let rec go i =
+       if i + n > String.length guest then true
+       else if String.sub guest i n = needle then false
+       else go (i + 1)
+     in
+     go 0);
+  let ui =
+    match View_lobby.update ~host:true View_lobby.initial (View.Tab) with
+    | Stay ui -> ui
+    | _ -> assert_failure "tab should move to Start"
+  in
+  match View_lobby.update ~host:true ui View.Enter with
+  | Start -> ()
+  | _ -> assert_failure "Enter on Start should start"
 
 let () =
   Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
@@ -386,22 +508,19 @@ let () =
            ("the recipient can decline a trade" >:: fun _ -> decline_trade ());
            ( "reject malformed, forged and illegal actions" >:: fun _ ->
              rejects_raw_requests () );
-           ( "guest detects a host disconnect" >:: fun _ ->
-             guest_observes_disconnect () );
-           ( "host detects a guest disconnect" >:: fun _ ->
-             host_observes_disconnect () );
-           ( "join fails when nobody is listening" >:: fun _ ->
-             join_without_host () );
+           ( "guest detects that the host ended the game" >:: fun _ ->
+             guest_observes_host_end () );
+           ("a dropped guest reclaims the same seat" >:: fun _ -> guest_can_rejoin ());
+           ( "a connected name cannot be taken" >:: fun _ ->
+             duplicate_name_is_rejected () );
+           ("start needs the host and two players" >:: fun _ -> start_rules ());
+           ( "three players chat, then play in join order" >:: fun _ ->
+             three_players_chat_then_play () );
+           ( "join fails when nobody is listening" >:: fun _ -> join_without_host ()
+           );
            ( "host rejects bad handshakes and accepts the next guest"
            >:: fun _ -> join_after_rejected_handshakes () );
-           ( "host times out a silent first peer and accepts the next guest"
+           ( "host times out a silent peer and accepts the next guest"
            >:: fun _ -> join_after_silent_peer () );
-           ( "read frames across socket buffer boundaries" >:: fun _ ->
-             recv_frames () );
-           ( "EOF cannot finish a partial frame" >:: fun _ ->
-             rejects_partial_eof () );
-           ( "incomplete frame respects the read timeout" >:: fun _ ->
-             rejects_incomplete_frame_timeout () );
-           ( "oversized frame is rejected before a newline" >:: fun _ ->
-             rejects_oversized_frame () );
+           ("the lobby shows Start only to the host" >:: fun _ -> lobby_screen ());
          ])

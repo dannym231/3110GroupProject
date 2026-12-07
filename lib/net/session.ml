@@ -11,12 +11,18 @@ type t = {
   mutable chat : View_state.chat_message list;
 }
 
-let create ~roll game =
-  { roll; game; revision = 0; chat = []; mutex = Mutex.create () }
-
 let keep_chat chat =
   let extra = List.length chat - 50 in
   if extra <= 0 then chat else List.drop extra chat
+
+let create ~roll ?(chat = []) game =
+  {
+    roll;
+    game;
+    revision = 0;
+    chat = keep_chat chat;
+    mutex = Mutex.create ();
+  }
 
 let take_snapshot t =
   let view = Play.snapshot t.game in
@@ -32,6 +38,17 @@ let clean_chat text =
   else if String.exists (fun c -> c < ' ' || c = '\127') text then
     Error "Message contains control characters."
   else Ok text
+
+let check_chat = clean_chat
+
+let add_system t text =
+  Mutex.protect t.mutex (fun () ->
+      let message =
+        { View_state.sender = None; author = ""; text; kind = System }
+      in
+      t.chat <- keep_chat (t.chat @ [ message ]);
+      t.revision <- t.revision + 1;
+      take_snapshot t)
 
 let send_chat t ~player text =
   Mutex.protect t.mutex (fun () ->

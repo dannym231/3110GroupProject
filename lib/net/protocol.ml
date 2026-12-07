@@ -1,16 +1,27 @@
 type request =
   | Join of string
-  | Poll
-  | Chat of string
+  | Chat of {
+      id : int;
+      text : string;
+    }
+  | Start of int
   | Act of {
+      id : int;
       revision : int;
       command : View_state.command;
     }
 
 type response =
-  | Joined of View_state.player_id * Session.snapshot
-  | State of Session.snapshot
-  | Rejected of string
+  | Joined of View_state.player_id * Room.phase
+  | Update of {
+      id : int option;
+      phase : Room.phase;
+    }
+  | Rejected of {
+      id : int option;
+      reason : string;
+    }
+  | Ended of string
 
 module Json = Yojson.Safe
 module Read = Json.Util
@@ -33,7 +44,7 @@ let read_opt read = function
   | value -> Some (read value)
 
 let read_list read value = List.map read (Read.to_list value)
-let version = 2
+let version = 3
 
 let actions : (string * View_state.command) list =
   [
@@ -59,12 +70,14 @@ let encode_request request =
     | Join name ->
         obj
           [ ("type", str "join"); ("version", int version); ("name", str name) ]
-    | Poll -> obj [ ("type", str "poll") ]
-    | Chat text -> obj [ ("type", str "chat"); ("text", str text) ]
-    | Act { revision; command = Propose_trade offer } ->
+    | Chat { id; text } ->
+        obj [ ("type", str "chat"); ("id", int id); ("text", str text) ]
+    | Start id -> obj [ ("type", str "start"); ("id", int id) ]
+    | Act { id; revision; command = Propose_trade offer } ->
         obj
           [
             ("type", str "act");
+            ("id", int id);
             ("revision", int revision);
             ("action", str "propose_trade");
             ("to", str offer.to_player);
@@ -73,10 +86,11 @@ let encode_request request =
             ("request_cash", int offer.request_cash);
             ("request_squares", list int offer.request_squares);
           ]
-    | Act { revision; command } ->
+    | Act { id; revision; command } ->
         obj
           [
             ("type", str "act");
+            ("id", int id);
             ("revision", int revision);
             ("action", encode_enum actions command);
           ])
@@ -99,19 +113,22 @@ let decode_request =
           if get "version" Read.to_int json <> version then
             failwith "Incompatible LAN protocol version.";
           Join (get "name" Read.to_string json)
-      | "poll" ->
-          expect_fields [ "type" ] json;
-          Poll
       | "chat" ->
-          expect_fields [ "type"; "text" ] json;
-          Chat (get "text" Read.to_string json)
+          expect_fields [ "type"; "id"; "text" ] json;
+          Chat
+            { id = get "id" Read.to_int json; text = get "text" Read.to_string json }
+      | "start" ->
+          expect_fields [ "type"; "id" ] json;
+          Start (get "id" Read.to_int json)
       | "act" ->
+          let id = get "id" Read.to_int json in
           let revision = get "revision" Read.to_int json in
           let action = get "action" Read.to_string json in
           if action = "propose_trade" then (
             expect_fields
               [
                 "type";
+                "id";
                 "revision";
                 "action";
                 "to";
@@ -123,6 +140,7 @@ let decode_request =
               json;
             Act
               {
+                id;
                 revision;
                 command =
                   Propose_trade
@@ -137,8 +155,8 @@ let decode_request =
                     };
               })
           else (
-            expect_fields [ "type"; "revision"; "action" ] json;
-            Act { revision; command = enum "action" actions action })
+            expect_fields [ "type"; "id"; "revision"; "action" ] json;
+            Act { id; revision; command = enum "action" actions action })
       | _ -> failwith "Unknown LAN request.")
 
 let groups : (string * View_state.color_group) list =
@@ -375,27 +393,122 @@ let read_snapshot json : Session.snapshot =
       };
   }
 
+let write_member (member : Room.member) =
+  obj
+    [
+      ("id", str member.id);
+      ("name", str member.name);
+      ("connected", bool member.connected);
+    ]
+
+let read_member json : Room.member =
+  {
+    id = get "id" Read.to_string json;
+    name = get "name" Read.to_string json;
+    connected = get "connected" Read.to_bool json;
+  }
+
+let write_lobby (lobby : Room.lobby) =
+  obj
+    [
+      ("revision", int lobby.revision);
+      ("host", str lobby.host);
+      ("members", list write_member lobby.members);
+      ("chat", list write_chat lobby.chat);
+    ]
+
+let read_lobby json : Room.lobby =
+  {
+    revision = get "revision" Read.to_int json;
+    host = get "host" Read.to_string json;
+    members = get "members" (read_list read_member) json;
+    chat = get "chat" (read_list read_chat) json;
+  }
+
+let read_phase kind json =
+  match kind with
+  | "lobby" -> Room.Lobby (get "lobby" read_lobby json)
+  | "play" | "state" -> Room.Play (get "state" read_snapshot json)
+  | _ -> failwith "Unknown LAN response."
+
+let has_field name json =
+  List.exists (fun (key, _) -> key = name) (Read.to_assoc json)
+
 let encode_response response =
   Json.to_string
     (match response with
-    | Joined (player, state) ->
+    | Joined (player, Room.Lobby lobby) ->
         obj
           [
             ("type", str "joined");
             ("player", str player);
+            ("phase", str "lobby");
+            ("lobby", write_lobby lobby);
+          ]
+    | Joined (player, Room.Play state) ->
+        obj
+          [
+            ("type", str "joined");
+            ("player", str player);
+            ("phase", str "play");
             ("state", write_snapshot state);
           ]
-    | State state ->
-        obj [ ("type", str "state"); ("state", write_snapshot state) ]
-    | Rejected reason ->
-        obj [ ("type", str "rejected"); ("reason", str reason) ])
+    | Update { id; phase = Room.Lobby lobby } ->
+        obj
+          [
+            ("type", str "lobby"); ("id", opt int id); ("lobby", write_lobby lobby);
+          ]
+    | Update { id; phase = Room.Play state } ->
+        obj
+          [
+            ("type", str "state"); ("id", opt int id); ("state", write_snapshot state);
+          ]
+    | Rejected { id = None; reason } ->
+        obj [ ("type", str "rejected"); ("reason", str reason) ]
+    | Rejected { id; reason } ->
+        obj
+          [ ("type", str "rejected"); ("id", opt int id); ("reason", str reason) ]
+    | Ended reason -> obj [ ("type", str "ended"); ("reason", str reason) ])
 
 let decode_response =
   decode (fun json ->
       match read_str json with
       | "joined" ->
+          let kind = get "phase" Read.to_string json in
+          let fields =
+            match kind with
+            | "lobby" -> [ "type"; "player"; "phase"; "lobby" ]
+            | "play" -> [ "type"; "player"; "phase"; "state" ]
+            | _ -> failwith "Unknown LAN response."
+          in
+          expect_fields fields json;
           Joined
-            (get "player" Read.to_string json, get "state" read_snapshot json)
-      | "state" -> State (get "state" read_snapshot json)
-      | "rejected" -> Rejected (get "reason" Read.to_string json)
+            (get "player" Read.to_string json, read_phase kind json)
+      | "lobby" ->
+          expect_fields [ "type"; "id"; "lobby" ] json;
+          Update
+            {
+              id = get "id" (read_opt Read.to_int) json;
+              phase = read_phase "lobby" json;
+            }
+      | "state" ->
+          expect_fields [ "type"; "id"; "state" ] json;
+          Update
+            {
+              id = get "id" (read_opt Read.to_int) json;
+              phase = read_phase "state" json;
+            }
+      | "rejected" when has_field "id" json ->
+          expect_fields [ "type"; "id"; "reason" ] json;
+          Rejected
+            {
+              id = get "id" (read_opt Read.to_int) json;
+              reason = get "reason" Read.to_string json;
+            }
+      | "rejected" ->
+          expect_fields [ "type"; "reason" ] json;
+          Rejected { id = None; reason = get "reason" Read.to_string json }
+      | "ended" ->
+          expect_fields [ "type"; "reason" ] json;
+          Ended (get "reason" Read.to_string json)
       | _ -> failwith "Unknown LAN response.")
