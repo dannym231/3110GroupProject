@@ -3,6 +3,9 @@ type player = {
   name : string;
   cash : int;
   position : int;
+  bankrupt : bool;
+  in_jail : bool;
+  jail_turns : int;
 }
 
 type phase =
@@ -13,6 +16,12 @@ type phase =
       owner : string;
       amount : int;
     }
+  | Awaiting_tax of {
+      square : int;
+      amount : int;
+    }
+  | Awaiting_jail
+  | Game_over of string
 
 type trade_offer = {
   from_player : string;
@@ -33,10 +42,13 @@ type t = {
   log : string list;  (** newest first *)
   last_dice : (int * int) option;
   pending_trade : trade_offer option;
+  doubles : int;  (** doubles rolled in a row this turn *)
 }
 
 let starting_cash = 1500
 let go_salary = 200
+let jail_fine = 50
+let max_jail_turns = 3
 
 let create board ids =
   if List.length ids < 2 then invalid_arg "Game.create: need two players";
@@ -45,7 +57,16 @@ let create board ids =
     invalid_arg "Game.create: duplicate player id";
   let players =
     List.map
-      (fun (id, name) -> { id; name; cash = starting_cash; position = 0 })
+      (fun (id, name) ->
+        {
+          id;
+          name;
+          cash = starting_cash;
+          position = 0;
+          bankrupt = false;
+          in_jail = false;
+          jail_turns = 0;
+        })
       ids
   in
   let first = List.hd players in
@@ -59,6 +80,7 @@ let create board ids =
     log = [ first.name ^ " to roll." ];
     last_dice = None;
     pending_trade = None;
+    doubles = 0;
   }
 
 let board g = g.board
@@ -69,6 +91,12 @@ let phase g = g.phase
 let owner g i = List.assoc_opt i g.owners
 let last_dice g = g.last_dice
 let pending_trade g = g.pending_trade
+
+let winner g =
+  match g.phase with
+  | Game_over id -> Some id
+  | _ -> None
+
 let log g = List.rev g.log
 let note msg g = { g with log = msg :: g.log }
 let name_of g id = (List.find (fun p -> p.id = id) g.players).name
@@ -84,74 +112,117 @@ let add_cash id amount =
 
 let square_name g i = (Board.square g.board i).name
 
+(* The next player after [g.current] who is still in the game. Only called
+   while at least two players are left, so the search always stops. *)
+let next_active g =
+  let n = List.length g.players in
+  let rec go i =
+    if (List.nth g.players i).bankrupt then go ((i + 1) mod n) else i
+  in
+  go ((g.current + 1) mod n)
+
 let end_turn g =
-  let next = (g.current + 1) mod List.length g.players in
-  let g = { g with current = next; turn = g.turn + 1; phase = Awaiting_roll } in
-  note ((current g).name ^ " to roll.") g
+  let g = { g with current = next_active g; turn = g.turn + 1; doubles = 0 } in
+  let p = current g in
+  if p.in_jail then
+    note
+      (Printf.sprintf "%s is in jail: roll doubles or pay $%d." p.name
+         jail_fine)
+      { g with phase = Awaiting_jail }
+  else note (p.name ^ " to roll.") { g with phase = Awaiting_roll }
+
+(* The current player's action is done. After doubles they roll again, unless
+   the turn sent them to jail. *)
+let end_action g =
+  let p = current g in
+  if g.doubles > 0 && not p.in_jail then
+    note
+      (p.name ^ " rolled doubles and rolls again.")
+      { g with phase = Awaiting_roll }
+  else end_turn g
+
+let jail_square g =
+  List.find_opt
+    (fun i -> (Board.square g.board i).kind = Board.Jail)
+    (List.init (Board.size g.board) Fun.id)
+
+let leave_jail id =
+  update_player id (fun p -> { p with in_jail = false; jail_turns = 0 })
+
+(* Send the current player to jail and end their turn. No Go salary. *)
+let send_to_jail why g =
+  let p = current g in
+  match jail_square g with
+  | None -> end_turn (note (why ^ " This board has no jail.") g)
+  | Some j ->
+      let g =
+        update_player p.id
+          (fun p -> { p with position = j; in_jail = true; jail_turns = 0 })
+          g
+      in
+      end_turn (note (Printf.sprintf "%s %s goes to jail." why p.name) g)
+
+let dice_total g =
+  match g.last_dice with
+  | Some (a, b) -> a + b
+  | None -> 0
+
+let rent_due g i =
+  Board.rent g.board ~owner_of:(owner g) ~dice_total:(dice_total g) i
+
+let rent_phase g i owner =
+  Awaiting_rent { square = i; owner; amount = rent_due g i }
 
 let resolve_landing g =
   let p = current g in
   let i = p.position in
   let sq = Board.square g.board i in
-  match Board.price sq with
-  | Some _ -> (
+  match (Board.price sq, sq.kind) with
+  | Some _, _ -> (
       match owner g i with
       | None -> { g with phase = Awaiting_buy i }
       | Some o when o = p.id ->
-          end_turn (note (p.name ^ " owns " ^ sq.name ^ " already.") g)
+          end_action (note (p.name ^ " owns " ^ sq.name ^ " already.") g)
       | Some o ->
-          let dice_total =
-            match g.last_dice with
-            | Some (a, b) -> a + b
-            | None -> 0
+          let msg =
+            Printf.sprintf "%s owes %s $%d rent." p.name (name_of g o)
+              (rent_due g i)
           in
-          let amount = Board.rent g.board ~owner_of:(owner g) ~dice_total i in
-          let g =
-            note
-              (Printf.sprintf "%s owes %s $%d rent." p.name (name_of g o) amount)
-              g
-          in
-          { g with phase = Awaiting_rent { square = i; owner = o; amount } })
-  | None ->
-      let msg =
-        match sq.kind with
-        | Board.Tax _ -> Some "Taxes come in MS3."
-        | Board.Chance | Board.Community_chest -> Some "Cards come in MS3."
-        | Board.Go_to_jail -> Some "Jail comes in MS3."
-        | _ -> None
-      in
+          { (note msg g) with phase = rent_phase g i o })
+  | None, Board.Tax { amount } ->
+      let msg = Printf.sprintf "%s owes $%d %s." p.name amount sq.name in
+      { (note msg g) with phase = Awaiting_tax { square = i; amount } }
+  | None, Board.Go_to_jail ->
+      send_to_jail (p.name ^ " landed on " ^ sq.name ^ ".") g
+  | None, kind ->
       let g =
-        match msg with
-        | Some m -> note m g
-        | None -> g
+        match kind with
+        | Board.Chance | Board.Community_chest -> note "Cards come in MS3." g
+        | _ -> g
       in
-      end_turn g
+      end_action g
 
-let roll (d1, d2) g =
-  if g.phase <> Awaiting_roll then Error "You can't roll right now."
-  else if d1 < 1 || d1 > 6 || d2 < 1 || d2 > 6 then
-    Error "Dice must be between 1 and 6."
-  else
-    let p = current g in
-    let size = Board.size g.board in
-    let raw = p.position + d1 + d2 in
-    let position = raw mod size in
-    let g = update_player p.id (fun p -> { p with position }) g in
-    let g = { g with last_dice = Some (d1, d2) } in
-    let g =
-      note
-        (Printf.sprintf "%s rolled %d + %d and landed on %s." p.name d1 d2
-           (square_name g position))
-        g
-    in
-    let g =
-      if raw >= size then
-        add_cash p.id go_salary g
-        |> note
-             (Printf.sprintf "%s collected $%d for passing Go." p.name go_salary)
-      else g
-    in
-    Ok (resolve_landing g)
+(* Move the current player by the dice, paying Go salary on the way. *)
+let move_by (d1, d2) g =
+  let p = current g in
+  let size = Board.size g.board in
+  let raw = p.position + d1 + d2 in
+  let position = raw mod size in
+  let g = update_player p.id (fun p -> { p with position }) g in
+  let g =
+    note
+      (Printf.sprintf "%s rolled %d + %d and landed on %s." p.name d1 d2
+         (square_name g position))
+      g
+  in
+  let g =
+    if raw >= size then
+      add_cash p.id go_salary g
+      |> note
+           (Printf.sprintf "%s collected $%d for passing Go." p.name go_salary)
+    else g
+  in
+  resolve_landing g
 
 let buy g =
   match g.phase with
@@ -167,28 +238,149 @@ let buy g =
         let g =
           note (Printf.sprintf "%s bought %s for $%d." p.name sq.name price) g
         in
-        Ok (end_turn g)
+        Ok (end_action g)
   | _ -> Error "There's nothing to buy right now."
 
 let pass g =
   match g.phase with
   | Awaiting_buy i ->
       let p = current g in
-      Ok (end_turn (note (p.name ^ " passed on " ^ square_name g i ^ ".") g))
+      Ok (end_action (note (p.name ^ " passed on " ^ square_name g i ^ ".") g))
   | _ -> Error "There's nothing to pass on right now."
+
+let list_names g = function
+  | [] -> "nothing"
+  | ids -> String.concat ", " (List.map (square_name g) ids)
+
+let involves id (t : trade_offer) = t.from_player = id || t.to_player = id
+
+(* [p] owes [amount] to [creditor] (the bank if [None]) and can't cover it.
+   They hand over everything they have and leave the game. *)
+let go_bankrupt p ~creditor ~amount g =
+  let left = max 0 p.cash in
+  let deeds = List.filter (fun (_, o) -> o = p.id) g.owners |> List.map fst in
+  let g =
+    match creditor with
+    | Some c -> add_cash c left g
+    | None -> g
+  in
+  let owners =
+    match creditor with
+    | Some c -> List.map (fun (i, o) -> (i, if o = p.id then c else o)) g.owners
+    | None -> List.filter (fun (_, o) -> o <> p.id) g.owners
+  in
+  let g =
+    update_player p.id
+      (fun p -> { p with cash = 0; bankrupt = true; in_jail = false })
+      g
+  in
+  let pending_trade =
+    match g.pending_trade with
+    | Some t when involves p.id t -> None
+    | t -> t
+  in
+  let to_whom =
+    match creditor with
+    | Some c -> name_of g c
+    | None -> "the bank"
+  in
+  let msg =
+    Printf.sprintf "%s can't pay $%d and is bankrupt. %s gets $%d and %s."
+      p.name amount to_whom left (list_names g (List.rev deeds))
+  in
+  let g = note msg { g with owners; pending_trade } in
+  match List.filter (fun q -> not q.bankrupt) g.players with
+  | [ last ] -> note (last.name ^ " wins!") { g with phase = Game_over last.id }
+  | _ -> end_turn g
+
+let settle ~creditor ~amount g =
+  let p = current g in
+  if p.cash < amount then go_bankrupt p ~creditor ~amount g
+  else
+    let g = add_cash p.id (-amount) g in
+    let g, msg =
+      match creditor with
+      | Some c ->
+          ( add_cash c amount g,
+            Printf.sprintf "%s paid %s $%d." p.name (name_of g c) amount )
+      | None -> (g, Printf.sprintf "%s paid $%d in tax." p.name amount)
+    in
+    end_action (note msg g)
 
 let pay g =
   match g.phase with
   | Awaiting_rent { owner; amount; _ } ->
+      Ok (settle ~creditor:(Some owner) ~amount g)
+  | Awaiting_tax { amount; _ } -> Ok (settle ~creditor:None ~amount g)
+  | _ -> Error "There's nothing to pay right now."
+
+let valid_die d = d >= 1 && d <= 6
+
+let roll_from_jail (d1, d2) g =
+  let p = current g in
+  if d1 = d2 then
+    let g =
+      note
+        (Printf.sprintf "%s rolled %d + %d, doubles, and leaves jail." p.name d1
+           d2)
+        (leave_jail p.id g)
+    in
+    (* No extra roll: doubles that free you from jail don't count. *)
+    move_by (d1, d2) g
+  else if p.jail_turns + 1 < max_jail_turns then
+    let g =
+      update_player p.id (fun p -> { p with jail_turns = p.jail_turns + 1 }) g
+    in
+    end_turn
+      (note
+         (Printf.sprintf "%s rolled %d + %d and stays in jail." p.name d1 d2)
+         g)
+  else if p.cash < jail_fine then
+    go_bankrupt p ~creditor:None ~amount:jail_fine
+      (note (p.name ^ " missed doubles a third time and owes the fine.") g)
+  else
+    let g =
+      add_cash p.id (-jail_fine) (leave_jail p.id g)
+      |> note
+           (Printf.sprintf
+              "%s missed doubles a third time, paid $%d, and leaves jail."
+              p.name jail_fine)
+    in
+    move_by (d1, d2) g
+
+let roll (d1, d2) g =
+  if not (valid_die d1 && valid_die d2) then
+    Error "Dice must be between 1 and 6."
+  else
+    let g' = { g with last_dice = Some (d1, d2) } in
+    match g.phase with
+    | Awaiting_roll when d1 <> d2 -> Ok (move_by (d1, d2) { g' with doubles = 0 })
+    | Awaiting_roll ->
+        let g' = { g' with doubles = g.doubles + 1 } in
+        if g'.doubles >= 3 then
+          let p = current g in
+          Ok
+            (send_to_jail
+               (Printf.sprintf "%s rolled %d + %d, doubles three times in a row."
+                  p.name d1 d2)
+               g')
+        else Ok (move_by (d1, d2) g')
+    | Awaiting_jail -> Ok (roll_from_jail (d1, d2) g')
+    | _ -> Error "You can't roll right now."
+
+let pay_fine g =
+  match g.phase with
+  | Awaiting_jail ->
       let p = current g in
-      let g = add_cash p.id (-amount) g |> add_cash owner amount in
-      let g =
-        note
-          (Printf.sprintf "%s paid %s $%d." p.name (name_of g owner) amount)
-          g
-      in
-      Ok (end_turn g)
-  | _ -> Error "There's no rent to pay right now."
+      if p.cash < jail_fine then
+        Error (Printf.sprintf "%s can't afford the $%d fine." p.name jail_fine)
+      else
+        let g = add_cash p.id (-jail_fine) (leave_jail p.id g) in
+        let g =
+          note (Printf.sprintf "%s paid $%d to leave jail." p.name jail_fine) g
+        in
+        Ok { g with phase = Awaiting_roll }
+  | _ -> Error "You're not in jail."
 
 let lookup g id = List.find_opt (fun p -> p.id = id) g.players
 
@@ -198,10 +390,6 @@ let duplicate squares =
     | _ -> false
   in
   go (List.sort compare squares)
-
-let list_names g = function
-  | [] -> "nothing"
-  | ids -> String.concat ", " (List.map (square_name g) ids)
 
 let require_deeds g id squares =
   let rec go = function
@@ -220,11 +408,14 @@ let require_deeds g id squares =
   go squares
 
 let propose_trade offer g =
-  match g.pending_trade with
-  | Some _ -> Error "A trade is already on the table."
-  | None -> (
+  match (g.phase, g.pending_trade) with
+  | Game_over _, _ -> Error "The game is over."
+  | _, Some _ -> Error "A trade is already on the table."
+  | _, None -> (
       match (lookup g offer.from_player, lookup g offer.to_player) with
       | None, _ | _, None -> Error "That player is not in the game."
+      | Some p, _ when p.bankrupt -> Error (p.name ^ " is bankrupt.")
+      | _, Some p when p.bankrupt -> Error (p.name ^ " is bankrupt.")
       | Some _, Some _ when offer.from_player = offer.to_player ->
           Error "Trade with someone else."
       | Some from_p, Some to_p -> (
@@ -265,15 +456,28 @@ let give_deeds id squares owners =
     (fun owners i -> (i, id) :: List.remove_assoc i owners)
     owners squares
 
+(* A trade can move the deed the current player owes rent on, or complete a
+   color set. Recompute what is owed, and to whom, from the new owners. *)
+let refresh_rent g =
+  match g.phase with
+  | Awaiting_rent { square; _ } -> (
+      let p = current g in
+      match owner g square with
+      | Some o when o <> p.id -> { g with phase = rent_phase g square o }
+      | _ ->
+          end_action
+            (note
+               (Printf.sprintf "%s no longer owes rent on %s." p.name
+                  (square_name g square))
+               g))
+  | _ -> g
+
 let accept_trade ~by g =
   match g.pending_trade with
   | None -> Error "There's no trade to accept."
   | Some offer when by <> offer.to_player ->
       Error "Wait for the other player to answer."
   | Some offer -> (
-      (* shortcut: Pay still uses the owner stored when the rent came due, even
-         if this trade moves that deed first. Recompute rent when bankruptcy
-         lands. *)
       match propose_trade offer { g with pending_trade = None } with
       | Error msg -> Error msg
       | Ok _ ->
@@ -293,7 +497,8 @@ let accept_trade ~by g =
               (name_of g offer.to_player)
               (name_of g offer.from_player)
           in
-          Ok (note msg { g with owners; pending_trade = None }))
+          let g = note msg { g with owners; pending_trade = None } in
+          Ok (refresh_rent g))
 
 let decline_trade ~by g =
   match g.pending_trade with

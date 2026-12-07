@@ -52,6 +52,8 @@ let actions : (string * View_state.command) list =
     ("buy", Buy);
     ("pass", Pass);
     ("pay", Pay);
+    ("pay_jail", Pay_jail);
+    ("roll_doubles", Roll_doubles);
     ("accept_trade", Accept_trade);
     ("decline_trade", Decline_trade);
   ]
@@ -268,6 +270,16 @@ let write_screen (screen : View_state.screen) =
           ("payee", opt str payee);
           ("square", opt int square);
         ]
+  | Jail { player; turns_left; fine; has_card } ->
+      obj
+        [
+          ("type", str "jail");
+          ("player", str player);
+          ("turns_left", int turns_left);
+          ("fine", int fine);
+          ("has_card", bool has_card);
+        ]
+  | Winner { player } -> obj [ ("type", str "winner"); ("player", str player) ]
   | _ -> failwith "Unsupported LAN screen."
 
 let read_screen json : View_state.screen =
@@ -289,6 +301,15 @@ let read_screen json : View_state.screen =
           payee = get "payee" (read_opt Read.to_string) json;
           square = get "square" (read_opt Read.to_int) json;
         }
+  | "jail" ->
+      Jail
+        {
+          player = get "player" Read.to_string json;
+          turns_left = get "turns_left" Read.to_int json;
+          fine = get "fine" Read.to_int json;
+          has_card = get "has_card" Read.to_bool json;
+        }
+  | "winner" -> Winner { player = get "player" Read.to_string json }
   | _ -> failwith "Unsupported LAN screen."
 
 let menu_commands = ("quit", View_state.Quit) :: actions

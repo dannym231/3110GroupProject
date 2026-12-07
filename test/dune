@@ -40,6 +40,16 @@
  (deps ../data/board.json))
 
 (test
+ (name test_bot)
+ (modules test_bot)
+ (libraries ounit2 monopoly)
+ (deps ../data/board.json)
+ (action
+  (chdir
+   %{project_root}
+   (run %{test}))))
+
+(test
  (name deck_test)
  (modules deck_test)
  (libraries ounit2 monopoly)

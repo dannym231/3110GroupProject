@@ -17,14 +17,14 @@ The plain dump covers the tour without reading the keyboard.
 A missing or non-numeric seed is rejected before the game starts.
 
   $ monopoly --seed
-  usage: monopoly [--dump | --tour | --seed N] [name ...]
+  usage: monopoly [--dump | --tour | --seed N] [--bot NAME ...] [name ...]
          monopoly --host NAME [--port PORT] [--seed N]
          monopoly --join HOST NAME [--port PORT]
          monopoly with no arguments opens the setup screen
   [2]
 
   $ monopoly --seed nope
-  usage: monopoly [--dump | --tour | --seed N] [name ...]
+  usage: monopoly [--dump | --tour | --seed N] [--bot NAME ...] [name ...]
          monopoly --host NAME [--port PORT] [--seed N]
          monopoly --join HOST NAME [--port PORT]
          monopoly with no arguments opens the setup screen
@@ -33,14 +33,23 @@ A missing or non-numeric seed is rejected before the game starts.
 LAN options are checked before either terminal opens.
 
   $ monopoly --host Alex --port 65536
-  usage: monopoly [--dump | --tour | --seed N] [name ...]
+  usage: monopoly [--dump | --tour | --seed N] [--bot NAME ...] [name ...]
          monopoly --host NAME [--port PORT] [--seed N]
          monopoly --join HOST NAME [--port PORT]
          monopoly with no arguments opens the setup screen
   [2]
 
   $ monopoly --join localhost Blake --seed 42
-  usage: monopoly [--dump | --tour | --seed N] [name ...]
+  usage: monopoly [--dump | --tour | --seed N] [--bot NAME ...] [name ...]
+         monopoly --host NAME [--port PORT] [--seed N]
+         monopoly --join HOST NAME [--port PORT]
+         monopoly with no arguments opens the setup screen
+  [2]
+
+A bot needs a name.
+
+  $ monopoly Alex --bot
+  usage: monopoly [--dump | --tour | --seed N] [--bot NAME ...] [name ...]
          monopoly --host NAME [--port PORT] [--seed N]
          monopoly --join HOST NAME [--port PORT]
          monopoly with no arguments opens the setup screen

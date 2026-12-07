@@ -156,11 +156,24 @@ let tests =
              (View_state.Buy_or_pass { square = 12; price = 150; rent = 48 })
              state.screen;
            assert_equal None (square state 12).rent );
-         ( "tax skips payment" >:: fun _ ->
-           let state = Play.snapshot (roll (1, 3) (game ())) in
-           assert_equal View_state.Overview state.screen;
-           assert_equal "blake" state.current;
-           assert_bool "tax log" (log_has state "Taxes come in MS3.") );
+         ( "tax asks for payment" >:: fun _ ->
+           let owing = roll (1, 3) (game ()) in
+           let state = Play.snapshot owing in
+           assert_equal
+             (View_state.Payment
+                {
+                  kind = Tax;
+                  payer = "alex";
+                  amount = 200;
+                  payee = None;
+                  square = Some 4;
+                })
+             state.screen;
+           assert_equal (Some View_state.Pay) (View.command_of_key state 'y');
+           let paid = Play.snapshot (Play.apply ~roll:(fun () -> (0, 0)) View_state.Pay owing) in
+           assert_equal 1300 (cash paid "alex");
+           assert_equal 1500 (cash paid "blake");
+           assert_equal "blake" paid.current );
          ( "roll during buy" >:: fun _ ->
            let landed = roll (1, 2) (game ()) in
            let calls = ref 0 in
