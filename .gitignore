@@ -3,6 +3,9 @@ _build/
 _build*
 _opam/
 
+# Gallery validator environment
+.venv/
+
 # Generated package files and editor/OS artifacts
 *.install
 compile_commands.json

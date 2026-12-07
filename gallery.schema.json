@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CS 3110 project gallery entry",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["group", "publish", "title", "git-repo", "demo-video-url", "desc"],
+  "properties": {
+    "group": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "netid"],
+        "properties": {
+          "name": {"$ref": "#/$defs/text"},
+          "netid": {"type": "string", "pattern": "^[a-z]+[0-9]+$"}
+        }
+      }
+    },
+    "publish": {"type": "boolean"},
+    "title": {"$ref": "#/$defs/text"},
+    "git-repo": {"$ref": "#/$defs/webUrl"},
+    "demo-video-url": {"$ref": "#/$defs/webUrl"},
+    "desc": {"$ref": "#/$defs/text"}
+  },
+  "$defs": {
+    "text": {"type": "string", "pattern": "\\S"},
+    "webUrl": {"type": "string", "format": "uri", "pattern": "^https?://[^/\\s?#]+(?:[/?#][^\\s]*)?$"}
+  }
+}
