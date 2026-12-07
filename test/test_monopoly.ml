@@ -169,6 +169,7 @@ let tests =
                   square = Some 4;
                 })
              state.screen;
+           assert_equal (Some View_state.Pay) (View.command_of_key state 'y');
            let paid =
              Play.snapshot
                (Play.apply ~roll:(fun () -> (0, 0)) View_state.Pay owing)

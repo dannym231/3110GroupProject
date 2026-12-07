@@ -96,11 +96,21 @@ let tour () =
         (View.initial (View_dummy.snapshot opening))
         (View.terminal_size ()) [] ~redraw:true)
 
-let play ?seed game =
+(* Seconds to pause after each computer move, so people can follow it. *)
+let bot_delay = 0.6
+
+let play ?seed ?(bots = []) game =
   let roll = Dice.roller ?seed () in
+  let bot_move game = List.find_map (fun id -> Bot.act ~roll game id) bots in
   let rec loop game ui size chat ~redraw =
     let state = { (Play.snapshot game) with chat } in
     if redraw then View.show (View.render ~size ~ui state);
+    match bot_move game with
+    | Some next ->
+        Unix.sleepf bot_delay;
+        let state = { (Play.snapshot next) with chat } in
+        loop next (View.reconcile state ui) size chat ~redraw:true
+    | None -> (
     match View.read_event ~size with
     | View.Resize size -> loop game ui size chat ~redraw:true
     | End_of_input -> ()
@@ -130,7 +140,7 @@ let play ?seed game =
         | None ->
             loop game
               (View.reconcile state next_ui)
-              size chat ~redraw:(next_ui <> ui))
+              size chat ~redraw:(next_ui <> ui)))
   in
   require_tty ();
   with_play (fun () ->
@@ -157,18 +167,18 @@ let load_decks board =
   | Error msg -> die ("monopoly: " ^ msg)
   | Ok decks -> decks
 
-let start ?seed names =
+let start ?seed ?(bots = []) names =
   let board = load_board () in
   let decks = load_decks board in
   let game =
     try Game.create ~decks ?seed board (players_of names)
     with Invalid_argument msg -> die ("monopoly: " ^ msg)
   in
-  play ?seed game
+  play ?seed ~bots game
 
 let usage () =
   prerr_endline
-    "usage: monopoly [--dump | --tour | --seed N] [name ...]\n\
+    "usage: monopoly [--dump | --tour | --seed N] [--bot NAME ...] [name ...]\n\
     \       monopoly --host NAME [--port PORT] [--seed N]\n\
     \       monopoly --join HOST NAME [--port PORT]\n\
     \       monopoly with no arguments opens the setup screen";
@@ -216,15 +226,17 @@ let rec lan_options ~allow_seed port seed = function
       | None -> usage ())
   | _ -> usage ()
 
-let rec split_seed seed names = function
-  | [] -> Some (seed, List.rev names)
+(* Names in seat order; [--bot NAME] adds a computer player in that seat. *)
+let rec split_seed seed names bots = function
+  | [] -> Some (seed, List.rev names, List.rev bots)
   | "--seed" :: n :: rest -> (
       match (seed, int_of_string_opt n) with
-      | None, Some n -> split_seed (Some n) names rest
+      | None, Some n -> split_seed (Some n) names bots rest
       | _ -> None)
-  | "--seed" :: [] -> None
+  | "--bot" :: name :: rest when not (String.starts_with ~prefix:"--" name) ->
+      split_seed seed (name :: names) (name :: bots) rest
   | arg :: _ when String.starts_with ~prefix:"--" arg -> None
-  | name :: rest -> split_seed seed (name :: names) rest
+  | name :: rest -> split_seed seed (name :: names) bots rest
 
 let setup () =
   require_tty ();
@@ -259,11 +271,11 @@ let run = function
       let port, _ = lan_options ~allow_seed:false None None options in
       run_lan (fun () -> Lan.join ~address ~port ~name)
   | args -> (
-      match split_seed None [] args with
+      match split_seed None [] [] args with
       | None -> usage ()
-      | Some (_, [ _ ]) ->
+      | Some (_, [ _ ], _) ->
           prerr_endline "monopoly: need at least two players";
           exit 2
-      | Some (seed, names) -> start ?seed names)
+      | Some (seed, names, bots) -> start ?seed ~bots names)
 
 let () = try run (List.tl (Array.to_list Sys.argv)) with Sys.Break -> exit 130

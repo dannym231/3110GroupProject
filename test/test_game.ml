@@ -385,4 +385,388 @@ let tests =
              assert_equal 0 (cash g "a") ~printer:pp_int );
        ]
 
-let _ = run_test_tt_main tests
+(* A second 6-square board for tax and bankruptcy: 0 Go | 1 Free Parking |
+   2 Shack B (brown, $60, rent 2) | 3 Income Tax ($100) | 4 Hotel (gold, $100,
+   rent 900) | 5 Shack A (brown, $60, rent 4). Hotel is the only gold square,
+   so whoever owns it holds the full set and its rent doubles to $1800, more
+   than anyone starts with. Rolls avoid doubles unless a test is about them. *)
+let tax_board =
+  match
+    Board.of_string
+      {|{"squares":[
+        {"name":"Go","kind":"go"},
+        {"name":"Free Parking","kind":"free_parking"},
+        {"name":"Shack B","kind":"property","group":"brown","price":60,"rent":2},
+        {"name":"Income Tax","kind":"tax","amount":100},
+        {"name":"Hotel","kind":"property","group":"gold","price":100,"rent":900},
+        {"name":"Shack A","kind":"property","group":"brown","price":60,"rent":4}
+      ]}|}
+  with
+  | Ok b -> b
+  | Error e -> failwith e
+
+let two () = Game.create tax_board [ ("a", "Alex"); ("b", "Blake") ]
+
+let three () =
+  Game.create tax_board [ ("a", "Alex"); ("b", "Blake"); ("c", "Casey") ]
+
+let bankrupt g id = (find g id).bankrupt
+
+(* Alex hands Blake $1450 so Alex is down to $50. *)
+let alex_down_to_50 () =
+  let offer =
+    {
+      Game.from_player = "a";
+      to_player = "b";
+      offer_cash = 1450;
+      offer_squares = [];
+      request_cash = 0;
+      request_squares = [];
+    }
+  in
+  ok (Game.accept_trade ~by:"b" (ok (Game.propose_trade offer (two ()))))
+
+(* Three players. Alex buys Hotel (0 -> 4), Blake buys Shack A (0 -> 5), Casey
+   pays tax (0 -> 3), Alex passes Go to Free Parking (4 -> 1), then Blake passes
+   Go and lands on Hotel (5 -> 4) owing $1800. Cash by hand: Alex 1500 - 100 +
+   200 = 1600; Blake 1500 - 60 + 200 = 1640; Casey 1400. *)
+let blake_owes_1800 () =
+  let g = ok (Game.buy (ok (Game.roll (1, 3) (three ())))) in
+  let g = ok (Game.buy (ok (Game.roll (2, 3) g))) in
+  let g = ok (Game.pay (ok (Game.roll (1, 2) g))) in
+  let g = ok (Game.roll (1, 2) g) in
+  ok (Game.roll (1, 4) g)
+
+(* Blake still owns Shack A, so he has to mortgage it before a short payment
+   counts as bankruptcy. The mortgage is $30. *)
+let blake_goes_broke () =
+  ok (Game.pay (ok (Game.mortgage 5 (blake_owes_1800 ()))))
+
+let tax_tests =
+  "tax and bankruptcy tests"
+  >::: [
+         ( "landing on tax waits for payment" >:: fun _ ->
+           let g = ok (Game.roll (1, 2) (two ())) in
+           assert_equal
+             (Game.Awaiting_tax { square = 3; amount = 100 })
+             (Game.phase g);
+           assert_equal "a" (Game.current g).id );
+         ( "paying tax goes to the bank and ends the turn" >:: fun _ ->
+           let g = ok (Game.pay (ok (Game.roll (1, 2) (two ())))) in
+           assert_equal 1400 (cash g "a") ~printer:pp_int;
+           assert_equal 1500 (cash g "b") ~printer:pp_int;
+           assert_equal "b" (Game.current g).id;
+           assert_equal Game.Awaiting_roll (Game.phase g) );
+         ( "can't roll, buy, or pass while tax is owed" >:: fun _ ->
+           let g = ok (Game.roll (1, 2) (two ())) in
+           assert_bool "roll" (is_error (Game.roll (1, 2) g));
+           assert_bool "buy" (is_error (Game.buy g));
+           assert_bool "pass" (is_error (Game.pass g)) );
+         ( "exact cash pays without going bankrupt" >:: fun _ ->
+           (* Alex gives away $1400, keeping exactly the $100 tax. *)
+           let offer =
+             {
+               Game.from_player = "a";
+               to_player = "b";
+               offer_cash = 1400;
+               offer_squares = [];
+               request_cash = 0;
+               request_squares = [];
+             }
+           in
+           let g =
+             ok (Game.accept_trade ~by:"b" (ok (Game.propose_trade offer (two ()))))
+           in
+           let g = ok (Game.pay (ok (Game.roll (1, 2) g))) in
+           assert_equal 0 (cash g "a") ~printer:pp_int;
+           assert_bool "still in" (not (bankrupt g "a"));
+           assert_equal None (Game.winner g) );
+         ( "can't pay tax: bankrupt, and the last player wins" >:: fun _ ->
+           let g = ok (Game.pay (ok (Game.roll (1, 2) (alex_down_to_50 ())))) in
+           assert_bool "Alex bankrupt" (bankrupt g "a");
+           assert_equal 0 (cash g "a") ~printer:pp_int;
+           (* Alex's $50 goes to the bank, not to Blake *)
+           assert_equal 2950 (cash g "b") ~printer:pp_int;
+           assert_equal (Game.Game_over "b") (Game.phase g);
+           assert_equal (Some "b") (Game.winner g) );
+         ( "nothing is allowed after the game ends" >:: fun _ ->
+           let g = ok (Game.pay (ok (Game.roll (1, 2) (alex_down_to_50 ())))) in
+           assert_bool "roll" (is_error (Game.roll (1, 1) g));
+           assert_bool "pay" (is_error (Game.pay g));
+           assert_bool "trade"
+             (is_error
+                (Game.propose_trade
+                   {
+                     Game.from_player = "b";
+                     to_player = "a";
+                     offer_cash = 1;
+                     offer_squares = [];
+                     request_cash = 0;
+                     request_squares = [];
+                   }
+                   g)) );
+         ( "rent bigger than your cash is computed in full" >:: fun _ ->
+           let g = blake_owes_1800 () in
+           assert_equal 1640 (cash g "b") ~printer:pp_int;
+           assert_equal
+             (Game.Awaiting_rent { square = 4; owner = "a"; amount = 1800 })
+             (Game.phase g) );
+         ( "can't pay rent: cash and deeds go to the owner" >:: fun _ ->
+           let g = blake_goes_broke () in
+           assert_bool "Blake bankrupt" (bankrupt g "b");
+           assert_equal 0 (cash g "b") ~printer:pp_int;
+           (* Alex: 1600 + Blake's 1640 + the $30 mortgage *)
+           assert_equal 3270 (cash g "a") ~printer:pp_int;
+           assert_equal (Some "a") (Game.owner g 5);
+           assert_bool "mortgage stays" (Game.is_mortgaged g 5);
+           assert_equal 1400 (cash g "c") ~printer:pp_int;
+           assert_equal None (Game.winner g) );
+         ( "bankrupt players are skipped" >:: fun _ ->
+           let g = blake_goes_broke () in
+           assert_equal "c" (Game.current g).id;
+           (* Casey 3 -> 0 on Go; Alex is next *)
+           let g = ok (Game.roll (1, 2) g) in
+           assert_equal "a" (Game.current g).id;
+           (* Alex 1 -> 5, Shack A, which Alex took from Blake. The turn
+              should skip Blake's seat and go to Casey. *)
+           let g = ok (Game.roll (1, 3) g) in
+           assert_equal "c" (Game.current g).id );
+         ( "a bankrupt player can't trade" >:: fun _ ->
+           let g = blake_goes_broke () in
+           assert_bool "to Blake"
+             (is_error
+                (Game.propose_trade
+                   {
+                     Game.from_player = "a";
+                     to_player = "b";
+                     offer_cash = 10;
+                     offer_squares = [];
+                     request_cash = 0;
+                     request_squares = [];
+                   }
+                   g)) );
+         ( "going bankrupt cancels your pending trade" >:: fun _ ->
+           let g = ok (Game.mortgage 5 (blake_owes_1800 ())) in
+           let g =
+             ok
+               (Game.propose_trade
+                  {
+                    Game.from_player = "b";
+                    to_player = "c";
+                    offer_cash = 0;
+                    offer_squares = [ 5 ];
+                    request_cash = 10;
+                    request_squares = [];
+                  }
+                  g)
+           in
+           let g = ok (Game.pay g) in
+           assert_equal None (Game.pending_trade g) );
+         ( "trading away the deed you're owed rent on cancels the rent" >:: fun _ ->
+           (* Alex buys Shack A; Blake lands on it owing $4 *)
+           let g = ok (Game.buy (ok (Game.roll (1, 4) (two ())))) in
+           let g = ok (Game.roll (1, 4) g) in
+           assert_equal
+             (Game.Awaiting_rent { square = 5; owner = "a"; amount = 4 })
+             (Game.phase g);
+           let g =
+             ok
+               (Game.propose_trade
+                  {
+                    Game.from_player = "a";
+                    to_player = "b";
+                    offer_cash = 0;
+                    offer_squares = [ 5 ];
+                    request_cash = 0;
+                    request_squares = [];
+                  }
+                  g)
+           in
+           let g = ok (Game.accept_trade ~by:"b" g) in
+           assert_equal (Some "b") (Game.owner g 5);
+           assert_equal 1500 (cash g "b") ~printer:pp_int;
+           assert_equal "a" (Game.current g).id;
+           assert_equal Game.Awaiting_roll (Game.phase g) );
+         ( "completing a set mid-rent raises the rent" >:: fun _ ->
+           (* Alex buys Shack A (0 -> 5), Blake buys Shack B (0 -> 2, passing
+              Go), then Alex lands on Shack B (5 -> 2) owing $2. Blake gets
+              Shack A for $100: now a full brown set, so rent doubles to $4. *)
+           let g = ok (Game.buy (ok (Game.roll (1, 4) (two ())))) in
+           let g = ok (Game.buy (ok (Game.roll (3, 5) g))) in
+           let g = ok (Game.roll (1, 2) g) in
+           assert_equal
+             (Game.Awaiting_rent { square = 2; owner = "b"; amount = 2 })
+             (Game.phase g);
+           let g =
+             ok
+               (Game.propose_trade
+                  {
+                    Game.from_player = "a";
+                    to_player = "b";
+                    offer_cash = 0;
+                    offer_squares = [ 5 ];
+                    request_cash = 100;
+                    request_squares = [];
+                  }
+                  g)
+           in
+           let g = ok (Game.accept_trade ~by:"b" g) in
+           assert_equal
+             (Game.Awaiting_rent { square = 2; owner = "b"; amount = 4 })
+             (Game.phase g) );
+       ]
+
+(* An 8-square board for jail and doubles: 0 Go | 1 Free Parking | 2 Jail |
+   3 Free Parking | 4 Go To Jail | 5 Lot (green, $100, rent 10) |
+   6 Free Parking | 7 Free Parking. *)
+let jail_board =
+  match
+    Board.of_string
+      {|{"squares":[
+        {"name":"Go","kind":"go"},
+        {"name":"Free Parking","kind":"free_parking"},
+        {"name":"Jail","kind":"jail"},
+        {"name":"Free Parking","kind":"free_parking"},
+        {"name":"Go To Jail","kind":"go_to_jail"},
+        {"name":"Lot","kind":"property","group":"green","price":100,"rent":10},
+        {"name":"Free Parking","kind":"free_parking"},
+        {"name":"Free Parking","kind":"free_parking"}
+      ]}|}
+  with
+  | Ok b -> b
+  | Error e -> failwith e
+
+let jail_game () = Game.create jail_board [ ("a", "Alex"); ("b", "Blake") ]
+let in_jail g id = (find g id).in_jail
+
+(* Alex lands on Go To Jail (0 -> 4) and is moved to Jail (2). Blake then
+   rolls 1 + 2 to Free Parking, so it is Alex's turn again, in jail. *)
+let alex_jailed () =
+  let g = ok (Game.roll (1, 3) (jail_game ())) in
+  ok (Game.roll (1, 2) g)
+
+let jail_tests =
+  "jail and doubles tests"
+  >::: [
+         ( "doubles give another roll" >:: fun _ ->
+           (* 1 + 1 to Jail, just visiting *)
+           let g = ok (Game.roll (1, 1) (jail_game ())) in
+           assert_equal "a" (Game.current g).id;
+           assert_equal Game.Awaiting_roll (Game.phase g);
+           assert_bool "just visiting" (not (in_jail g "a")) );
+         ( "the extra roll waits for the buy decision" >:: fun _ ->
+           (* 1 + 1 to 2, then 1 + 2 to the Lot *)
+           let g = ok (Game.roll (1, 1) (jail_game ())) in
+           let g = ok (Game.roll (1, 2) g) in
+           assert_equal (Game.Awaiting_buy 5) (Game.phase g);
+           let g = ok (Game.pass g) in
+           assert_equal "b" (Game.current g).id );
+         ( "doubles then a normal roll ends the turn" >:: fun _ ->
+           let g = ok (Game.roll (1, 1) (jail_game ())) in
+           let g = ok (Game.roll (3, 4) g) in
+           (* 2 + 7 = 9 wraps to 1, Free Parking *)
+           assert_equal 1 (position g "a") ~printer:pp_int;
+           assert_equal "b" (Game.current g).id );
+         ( "three doubles in a row go to jail without moving" >:: fun _ ->
+           (* 1 + 1 to 2, 3 + 3 to 8 = Go (+$200), then a third double *)
+           let g = ok (Game.roll (1, 1) (jail_game ())) in
+           let g = ok (Game.roll (3, 3) g) in
+           assert_equal 0 (position g "a") ~printer:pp_int;
+           let g = ok (Game.roll (1, 1) g) in
+           assert_bool "in jail" (in_jail g "a");
+           assert_equal 2 (position g "a") ~printer:pp_int;
+           assert_equal 1700 (cash g "a") ~printer:pp_int;
+           assert_equal "b" (Game.current g).id );
+         ( "Go To Jail sends you to the jail square" >:: fun _ ->
+           let g = ok (Game.roll (1, 3) (jail_game ())) in
+           assert_bool "in jail" (in_jail g "a");
+           assert_equal 2 (position g "a") ~printer:pp_int;
+           assert_equal "b" (Game.current g).id );
+         ( "doubles onto Go To Jail don't give another roll" >:: fun _ ->
+           let g = ok (Game.roll (2, 2) (jail_game ())) in
+           assert_bool "in jail" (in_jail g "a");
+           assert_equal "b" (Game.current g).id );
+         ( "a jailed player's turn starts in jail" >:: fun _ ->
+           let g = alex_jailed () in
+           assert_equal "a" (Game.current g).id;
+           assert_equal Game.Awaiting_jail (Game.phase g);
+           assert_bool "buy" (is_error (Game.buy g));
+           assert_bool "pay" (is_error (Game.pay g)) );
+         ( "paying the fine frees you to roll normally" >:: fun _ ->
+           let g = ok (Game.pay_fine (alex_jailed ())) in
+           assert_equal 1450 (cash g "a") ~printer:pp_int;
+           assert_bool "free" (not (in_jail g "a"));
+           assert_equal Game.Awaiting_roll (Game.phase g);
+           (* 2 + 3 = 5, the Lot *)
+           let g = ok (Game.roll (1, 2) g) in
+           assert_equal (Game.Awaiting_buy 5) (Game.phase g) );
+         ( "can't pay the fine outside jail" >:: fun _ ->
+           assert_bool "fine" (is_error (Game.pay_fine (jail_game ()))) );
+         ( "doubles get you out and move you, with no extra roll" >:: fun _ ->
+           let g = ok (Game.roll (2, 2) (alex_jailed ())) in
+           assert_bool "free" (not (in_jail g "a"));
+           assert_equal 6 (position g "a") ~printer:pp_int;
+           assert_equal 1500 (cash g "a") ~printer:pp_int;
+           assert_equal "b" (Game.current g).id );
+         ( "missing doubles keeps you in jail" >:: fun _ ->
+           let g = ok (Game.roll (1, 2) (alex_jailed ())) in
+           assert_bool "still in" (in_jail g "a");
+           assert_equal 2 (position g "a") ~printer:pp_int;
+           assert_equal 1 (find g "a").jail_turns ~printer:pp_int;
+           assert_equal "b" (Game.current g).id );
+         ( "third miss pays the fine and moves" >:: fun _ ->
+           (* Blake keeps rolling 1 + 2 between Alex's misses *)
+           let g = ok (Game.roll (1, 2) (alex_jailed ())) in
+           let g = ok (Game.roll (1, 2) g) in
+           let g = ok (Game.roll (1, 2) g) in
+           let g = ok (Game.roll (1, 2) g) in
+           assert_equal Game.Awaiting_jail (Game.phase g);
+           let g = ok (Game.roll (1, 2) g) in
+           assert_bool "free" (not (in_jail g "a"));
+           assert_equal 1450 (cash g "a") ~printer:pp_int;
+           assert_equal (Game.Awaiting_buy 5) (Game.phase g) );
+         ( "third miss without the fine is bankruptcy" >:: fun _ ->
+           (* Alex gives Blake $1460 while in jail, keeping $40 *)
+           let g = alex_jailed () in
+           let g =
+             ok
+               (Game.accept_trade ~by:"b"
+                  (ok
+                     (Game.propose_trade
+                        {
+                          Game.from_player = "a";
+                          to_player = "b";
+                          offer_cash = 1460;
+                          offer_squares = [];
+                          request_cash = 0;
+                          request_squares = [];
+                        }
+                        g)))
+           in
+           assert_bool "can't afford fine" (is_error (Game.pay_fine g));
+           let g = ok (Game.roll (1, 2) g) in
+           let g = ok (Game.roll (1, 2) g) in
+           let g = ok (Game.roll (1, 2) g) in
+           let g = ok (Game.roll (1, 2) g) in
+           let g = ok (Game.roll (1, 2) g) in
+           assert_bool "bankrupt" (find g "a").bankrupt;
+           assert_equal (Some "b") (Game.winner g) );
+         ( "the view shows the jail screen and its options" >:: fun _ ->
+           let state = Play.snapshot (alex_jailed ()) in
+           assert_equal
+             (View_state.Jail
+                { player = "a"; turns_left = 3; fine = 50; has_card = false })
+             state.screen;
+           let keys =
+             List.map (fun (i : View_state.menu_item) -> i.command) state.menu
+           in
+           assert_bool "pay option" (List.mem View_state.Pay_jail keys);
+           assert_bool "roll option" (List.mem View_state.Roll_doubles keys);
+           let g =
+             Play.apply ~roll:(fun () -> (1, 2)) View_state.Pay_jail
+               (alex_jailed ())
+           in
+           assert_equal 1450 (cash g "a") ~printer:pp_int );
+       ]
+
+let _ = run_test_tt_main ("engine" >::: [ tests; tax_tests; jail_tests ])
