@@ -152,10 +152,16 @@ let load_board () =
       die "monopoly: the terminal board is 40 squares"
   | Ok board -> board
 
+let load_decks board =
+  match Deck.load ~squares:(Board.size board) "data/cards.json" with
+  | Error msg -> die ("monopoly: " ^ msg)
+  | Ok decks -> decks
+
 let start ?seed names =
   let board = load_board () in
+  let decks = load_decks board in
   let game =
-    try Game.create board (players_of names)
+    try Game.create ~decks ?seed board (players_of names)
     with Invalid_argument msg -> die ("monopoly: " ^ msg)
   in
   play ?seed game
@@ -192,8 +198,10 @@ let run_lan open_game =
 
 let host ~port ?seed name =
   let board = load_board () in
+  let decks = load_decks board in
   let roll = Dice.roller ?seed () in
-  run_lan (fun () -> Lan.host ~addr:"0.0.0.0" ~port ~board ~roll ~name)
+  run_lan (fun () ->
+      Lan.host ~addr:"0.0.0.0" ~port ~board ~roll ~name ~decks ?seed ())
 
 let rec lan_options ~allow_seed port seed = function
   | [] -> (Option.value port ~default:Lan.default_port, seed)

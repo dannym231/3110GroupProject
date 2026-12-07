@@ -44,7 +44,7 @@ let read_opt read = function
   | value -> Some (read value)
 
 let read_list read value = List.map read (Read.to_list value)
-let version = 3
+let version = 4
 
 let actions : (string * View_state.command) list =
   [
@@ -52,9 +52,61 @@ let actions : (string * View_state.command) list =
     ("buy", Buy);
     ("pass", Pass);
     ("pay", Pay);
+    ("ack_card", Ack_card);
+    ("pay_jail", Pay_jail);
+    ("use_jail_card", Use_jail_card);
+    ("roll_doubles", Roll_doubles);
     ("accept_trade", Accept_trade);
     ("decline_trade", Decline_trade);
+    ("cancel_trade", Cancel_trade);
+    ("host", Host);
+    ("join", Join);
+    ("next", Next);
+    ("prev", Prev);
+    ("quit", Quit);
   ]
+
+let command_name (command : View_state.command) = match command with
+  | Roll -> "roll"
+  | Buy -> "buy"
+  | Pass -> "pass"
+  | Pay -> "pay"
+  | Ack_card -> "ack_card"
+  | Pay_jail -> "pay_jail"
+  | Use_jail_card -> "use_jail_card"
+  | Roll_doubles -> "roll_doubles"
+  | Build _ -> "build"
+  | Sell _ -> "sell"
+  | Mortgage _ -> "mortgage"
+  | Unmortgage _ -> "unmortgage"
+  | Accept_trade -> "accept_trade"
+  | Decline_trade -> "decline_trade"
+  | Cancel_trade -> "cancel_trade"
+  | Send_chat _ -> "send_chat"
+  | Propose_trade _ -> "propose_trade"
+  | Host -> "host"
+  | Join -> "join"
+  | Next -> "next"
+  | Prev -> "prev"
+  | Quit -> "quit"
+
+let command_square (command : View_state.command) = match command with
+  | Build i | Sell i | Mortgage i | Unmortgage i -> Some i
+  | _ -> None
+
+let command_of_name name square : View_state.command =
+  match (name, square) with
+  | "build", Some i -> View_state.Build i
+  | "sell", Some i -> Sell i
+  | "mortgage", Some i -> Mortgage i
+  | "unmortgage", Some i -> Unmortgage i
+  | ("build" | "sell" | "mortgage" | "unmortgage"), None ->
+      failwith "Missing square."
+  | "send_chat", _ | "propose_trade", _ -> failwith "Unknown action."
+  | name, _ -> (
+      match List.assoc_opt name actions with
+      | Some command -> command
+      | None -> failwith ("Unknown action " ^ name ^ "."))
 
 let enum read values key =
   match List.assoc_opt key values with
@@ -87,13 +139,20 @@ let encode_request request =
             ("request_squares", list int offer.request_squares);
           ]
     | Act { id; revision; command } ->
-        obj
+        let fields =
           [
             ("type", str "act");
             ("id", int id);
             ("revision", int revision);
-            ("action", encode_enum actions command);
-          ])
+            ("action", str (command_name command));
+          ]
+        in
+        let fields =
+          match command_square command with
+          | None -> fields
+          | Some square -> fields @ [ ("square", int square) ]
+        in
+        obj fields)
 
 let decode read data =
   try Ok (read (Json.from_string data)) with
@@ -154,9 +213,20 @@ let decode_request =
                         get "request_squares" (read_list Read.to_int) json;
                     };
               })
+          else if
+            List.mem action [ "build"; "sell"; "mortgage"; "unmortgage" ]
+          then (
+            expect_fields [ "type"; "id"; "revision"; "action"; "square" ] json;
+            Act
+              {
+                id;
+                revision;
+                command =
+                  command_of_name action (Some (get "square" Read.to_int json));
+              })
           else (
             expect_fields [ "type"; "id"; "revision"; "action" ] json;
-            Act { id; revision; command = enum "action" actions action })
+            Act { id; revision; command = command_of_name action None })
       | _ -> failwith "Unknown LAN request.")
 
 let groups : (string * View_state.color_group) list =
@@ -247,6 +317,51 @@ let read_player json : View_state.player =
     cards = get "cards" (read_list read_card) json;
   }
 
+let write_build_option (opt : View_state.build_option) =
+  obj
+    [
+      ("square", int opt.square);
+      ("houses", int opt.houses);
+      ("cost", int opt.cost);
+    ]
+
+let read_build_option json : View_state.build_option =
+  {
+    square = get "square" Read.to_int json;
+    houses = get "houses" Read.to_int json;
+    cost = get "cost" Read.to_int json;
+  }
+
+let write_mortgage_option (opt : View_state.mortgage_option) =
+  obj
+    [
+      ("square", int opt.square);
+      ("value", int opt.value);
+      ("mortgaged", bool opt.mortgaged);
+    ]
+
+let read_mortgage_option json : View_state.mortgage_option =
+  {
+    square = get "square" Read.to_int json;
+    value = get "value" Read.to_int json;
+    mortgaged = get "mortgaged" Read.to_bool json;
+  }
+
+let write_side (side : View_state.trade_side) =
+  obj
+    [
+      ("player", str side.player);
+      ("cash", int side.cash);
+      ("squares", list int side.squares);
+    ]
+
+let read_side json : View_state.trade_side =
+  {
+    player = get "player" Read.to_string json;
+    cash = get "cash" Read.to_int json;
+    squares = get "squares" (read_list Read.to_int) json;
+  }
+
 let write_screen (screen : View_state.screen) =
   match screen with
   | Overview -> obj [ ("type", str "overview") ]
@@ -268,7 +383,49 @@ let write_screen (screen : View_state.screen) =
           ("payee", opt str payee);
           ("square", opt int square);
         ]
-  | _ -> failwith "Unsupported LAN screen."
+  | Card { deck; body } ->
+      obj
+        [
+          ("type", str "card");
+          ("deck", encode_enum decks deck);
+          ("body", str body);
+        ]
+  | Jail { player; turns_left; fine; has_card } ->
+      obj
+        [
+          ("type", str "jail");
+          ("player", str player);
+          ("turns_left", int turns_left);
+          ("fine", int fine);
+          ("has_card", bool has_card);
+        ]
+  | Build { options } ->
+      obj [ ("type", str "build"); ("options", list write_build_option options) ]
+  | Mortgage { options } ->
+      obj
+        [
+          ("type", str "mortgage");
+          ("options", list write_mortgage_option options);
+        ]
+  | Trade { offer; request } ->
+      obj
+        [
+          ("type", str "trade");
+          ("offer", write_side offer);
+          ("request", write_side request);
+        ]
+  | Host_join { host; port } ->
+      obj
+        [ ("type", str "host_join"); ("host", str host); ("port", int port) ]
+  | Bankruptcy { player; reason } ->
+      obj
+        [
+          ("type", str "bankruptcy");
+          ("player", str player);
+          ("reason", str reason);
+        ]
+  | Winner { player } ->
+      obj [ ("type", str "winner"); ("player", str player) ]
 
 let read_screen json : View_state.screen =
   match read_str json with
@@ -289,26 +446,70 @@ let read_screen json : View_state.screen =
           payee = get "payee" (read_opt Read.to_string) json;
           square = get "square" (read_opt Read.to_int) json;
         }
-  | _ -> failwith "Unsupported LAN screen."
-
-let menu_commands = ("quit", View_state.Quit) :: actions
+  | "card" ->
+      Card
+        {
+          deck = enum "deck" decks (get "deck" Read.to_string json);
+          body = get "body" Read.to_string json;
+        }
+  | "jail" ->
+      Jail
+        {
+          player = get "player" Read.to_string json;
+          turns_left = get "turns_left" Read.to_int json;
+          fine = get "fine" Read.to_int json;
+          has_card = get "has_card" Read.to_bool json;
+        }
+  | "build" ->
+      Build { options = get "options" (read_list read_build_option) json }
+  | "mortgage" ->
+      Mortgage
+        { options = get "options" (read_list read_mortgage_option) json }
+  | "trade" ->
+      Trade
+        {
+          offer = get "offer" read_side json;
+          request = get "request" read_side json;
+        }
+  | "host_join" ->
+      Host_join
+        {
+          host = get "host" Read.to_string json;
+          port = get "port" Read.to_int json;
+        }
+  | "bankruptcy" ->
+      Bankruptcy
+        {
+          player = get "player" Read.to_string json;
+          reason = get "reason" Read.to_string json;
+        }
+  | "winner" -> Winner { player = get "player" Read.to_string json }
+  | other -> failwith ("Unsupported LAN screen " ^ other ^ ".")
 
 let write_menu_item (item : View_state.menu_item) =
-  obj
+  let fields =
     [
       ("key", str (String.make 1 item.key));
       ("label", str item.label);
-      ("command", encode_enum menu_commands item.command);
+      ("command", str (command_name item.command));
     ]
+  in
+  match command_square item.command with
+  | None -> obj fields
+  | Some square -> obj (fields @ [ ("square", int square) ])
 
 let read_menu_item json : View_state.menu_item =
   let key = get "key" Read.to_string json in
   if String.length key <> 1 then failwith "Invalid menu key.";
+  let square =
+    match Read.member "square" json with
+    | `Null -> None
+    | value -> Some (Read.to_int value)
+  in
   {
     key = key.[0];
     label = get "label" Read.to_string json;
-    command =
-      enum "menu command" menu_commands (get "command" Read.to_string json);
+    command = command_of_name (get "command" Read.to_string json) square;
   }
 
 let write_dice (dice : View_state.dice) =
@@ -335,21 +536,6 @@ let read_chat json : View_state.chat_message =
     author = get "author" Read.to_string json;
     text = get "text" Read.to_string json;
     kind = enum "chat kind" kinds (get "kind" Read.to_string json);
-  }
-
-let write_side (side : View_state.trade_side) =
-  obj
-    [
-      ("player", str side.player);
-      ("cash", int side.cash);
-      ("squares", list int side.squares);
-    ]
-
-let read_side json : View_state.trade_side =
-  {
-    player = get "player" Read.to_string json;
-    cash = get "cash" Read.to_int json;
-    squares = get "squares" (read_list Read.to_int) json;
   }
 
 let write_trade (trade : View_state.trade_offer) =

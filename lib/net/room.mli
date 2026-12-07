@@ -19,7 +19,13 @@ type phase =
 
 type t
 
-val create : Board.t -> roll:(unit -> int * int) -> string -> t
+val create :
+  ?decks:Deck.t * Deck.t ->
+  ?seed:int ->
+  Board.t ->
+  roll:(unit -> int * int) ->
+  string ->
+  t
 (** [create board ~roll name] seats the host as [p1]. Raises [Failure] when
     [name] is not a player name. *)
 

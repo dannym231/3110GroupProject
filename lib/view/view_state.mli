@@ -63,9 +63,10 @@ type command =
   | Pay_jail
   | Use_jail_card
   | Roll_doubles
-  | Build
-  | Mortgage
-  | Unmortgage
+  | Build of int
+  | Sell of int
+  | Mortgage of int
+  | Unmortgage of int
   | Accept_trade
   | Decline_trade
   | Cancel_trade
