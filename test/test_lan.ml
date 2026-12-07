@@ -422,6 +422,51 @@ let three_players_chat_then_play () =
           await_play casey passed;
           assert_equal (Lan.player casey) passed.view.current))
 
+let four_players_finish_a_round () =
+  with_server
+    ~roll:(fun () -> (1, 2))
+    (fun host port ->
+      let rec with_guests names guests play_round =
+        match names with
+        | [] -> play_round (host :: List.rev guests)
+        | name :: rest ->
+            let guest = join port name in
+            Fun.protect
+              ~finally:(fun () -> Lan.close guest)
+              (fun () -> with_guests rest (guest :: guests) play_round)
+      in
+      let absent = join port "Evan" in
+      Lan.close absent;
+      with_guests [ "Blake"; "Casey"; "Drew" ] [] (fun players ->
+          let ids = List.map Lan.player players in
+          await
+            (fun () ->
+              let lobby = lobby_of (Lan.poll host) in
+              let members =
+                List.map (fun (m : Room.member) -> m.id) lobby.members
+              in
+              if members = ids then Some () else None)
+            (Unix.gettimeofday () +. 2.);
+          let start = play (Lan.start host) in
+          assert_equal ids
+            (List.map (fun (p : View_state.player) -> p.id) start.view.players);
+          let offered = play (submit host start Roll) in
+          let bought = play (submit host offered Buy) in
+          let settled =
+            List.fold_left
+              (fun (state : Session.snapshot) guest ->
+                assert_equal (Lan.player guest) state.view.current;
+                await_play guest state;
+                let owed = play (submit guest state Roll) in
+                play (submit guest owed Pay))
+              bought (List.tl players)
+          in
+          List.iter (fun peer -> await_play peer settled) players;
+          assert_equal (Lan.player host) settled.view.current;
+          assert_equal (Some (Lan.player host)) (owner settled 3);
+          assert_equal [ 1452; 1496; 1496; 1496 ]
+            (List.map (fun peer -> (player settled peer).cash) players)))
+
 let join_without_host () =
   let fd = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
   Unix.setsockopt fd Unix.SO_REUSEADDR true;
@@ -626,6 +671,8 @@ let () =
            ("start needs the host and two players" >:: fun _ -> start_rules ());
            ( "three players chat, then play in join order" >:: fun _ ->
              three_players_chat_then_play () );
+           ( "four connected players finish a round and see the same balances" >::
+             fun _ -> four_players_finish_a_round () );
            ( "join fails when nobody is listening" >:: fun _ -> join_without_host ()
            );
            ( "host rejects bad handshakes and accepts the next guest"
