@@ -1,5 +1,15 @@
 # Team 21 Team Happy
 
+## Build and test
+
+From the project directory with your OCaml opam switch active:
+
+```sh
+opam install . --deps-only --with-test
+dune build
+dune runtest
+```
+
 ## Play
 
 Open a terminal and run `dune exec ./bin/main.exe`. The setup screen is the
@@ -50,6 +60,29 @@ player acts on their own turn. A guest who drops can rejoin with the same name
 and keep their seat. If the host quits, the game ends. For a different port,
 add `--port PORT` to both commands. The default is `3110`. The host also
 accepts `--seed N` for repeatable dice rolls.
+
+## Verify a LAN game
+
+Use the same revision on both computers and terminals at least 132 × 49. For a
+localhost check, use two terminals and replace `HOST_IP` with `127.0.0.1`.
+
+```sh
+# Host
+dune exec ./bin/main.exe -- --host Alex --seed 963
+# Guest
+dune exec ./bin/main.exe -- --join HOST_IP Blake
+```
+
+1. Confirm both names appear in the lobby. From Blake's terminal, send a chat
+   message and check that Alex sees it. On the host, press **Tab**, then **Enter**
+   to start.
+2. Alex presses **R** and **B** to buy Baltic Avenue for $60. Blake presses
+   **R** and **Y** to pay $4 rent. Both screens should show Alex owns Baltic
+   Avenue, Alex has $1,444, and Blake has $1,496.
+3. Press **Q** on the host and confirm the guest sees that the game ended.
+
+For a two-computer test, record the revision, whether each step passed, and any
+errors seen on either computer.
 
 ## Members
   - Daniel McCance drm329
