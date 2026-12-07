@@ -80,7 +80,9 @@ let submit t ~player ~revision cmd =
   Mutex.protect t.mutex (fun () ->
       let turn_action =
         match cmd with
-        | View_state.Roll | Roll_doubles | Pay_jail | Buy | Pass | Pay -> true
+        | View_state.Roll | Buy | Pass | Pay | Ack_card | Pay_jail | Use_jail_card
+        | Roll_doubles | Build _ | Sell _ | Mortgage _ | Unmortgage _ ->
+            true
         | _ -> false
       in
       if revision <> t.revision then Error "The board changed. Try again."
@@ -89,11 +91,17 @@ let submit t ~player ~revision cmd =
       else
         match cmd with
         | View_state.Roll
-        | Roll_doubles
-        | Pay_jail
         | Buy
         | Pass
         | Pay
+        | Ack_card
+        | Pay_jail
+        | Use_jail_card
+        | Roll_doubles
+        | Build _
+        | Sell _
+        | Mortgage _
+        | Unmortgage _
         | Propose_trade _
         | Accept_trade
         | Decline_trade

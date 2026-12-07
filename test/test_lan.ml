@@ -58,6 +58,7 @@ let with_server ?name ~roll f =
   let host =
     Lan.host ~addr:"127.0.0.1" ~port:0 ~board ~roll
       ~name:(Option.value name ~default:"Alex")
+      ()
   in
   Fun.protect ~finally:(fun () -> Lan.close host) (fun () ->
       f host (Lan.port host))
@@ -86,6 +87,29 @@ let assert_rejected result =
   | Error (Lan.Rejected _) -> ()
   | Error error -> assert_failure (fail_reason error)
   | Ok _ -> assert_failure "the command was accepted"
+
+let tax_round_trip () =
+  with_game
+    ~roll:(fun () -> (1, 3))
+    (fun host guest ->
+      let start = play (Lan.poll host) in
+      await_play guest start;
+      let due = play (submit host start Roll) in
+      await_play guest due;
+      assert_equal
+        (View_state.Payment
+           {
+             kind = Tax;
+             payer = Lan.player host;
+             amount = 200;
+             payee = None;
+             square = Some 4;
+           })
+        due.view.screen;
+      let paid = play (submit host due Pay) in
+      await_play guest paid;
+      assert_equal 1300 (player paid host).cash;
+      assert_equal (Lan.player guest) paid.view.current)
 
 let full_turns () =
   let rolls = Atomic.make 0 in
@@ -503,6 +527,7 @@ let () =
     ("lan"
     >::: [
            ("host and guest play complete turns" >:: fun _ -> full_turns ());
+           ("a tax payment reaches the guest" >:: fun _ -> tax_round_trip ());
            ( "chat reaches the other player and a trade can finish" >:: fun _ ->
              chat_and_trade () );
            ("the recipient can decline a trade" >:: fun _ -> decline_trade ());

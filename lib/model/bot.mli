@@ -8,6 +8,7 @@ type move =
   | Pass
   | Pay
   | Pay_fine
+  | Ack_card
   | Decline_trade
 
 val reserve : int
@@ -18,12 +19,13 @@ val choose : Game.t -> string -> move option
     it has nothing to do: it isn't its turn, it is bankrupt, or the game is
     over. A trade offered to the bot is always declined first.
 
-    Strategy: always roll and always pay what it owes. Buy a square if it would
-    still have [reserve] left afterwards, or if the square completes a color set
-    and it can afford it. In jail, pay the fine if that still leaves [reserve],
-    otherwise roll for doubles. *)
+    Strategy: always roll, acknowledge a drawn card, and pay what it owes. Buy
+    a square if it would still have [reserve] left afterwards, or if the square
+    completes a color set and it can afford it. In jail, pay the fine if that
+    still leaves [reserve], otherwise roll for doubles. *)
 
 val act : roll:(unit -> int * int) -> Game.t -> string -> Game.t option
 (** [act ~roll g id] makes the bot's next move. [None] if it has nothing to do
     or the engine rejects the move, so a caller looping on [act] always stops.
-    [roll] is called only when the bot rolls. *)
+    [roll] is called only when the bot rolls. If a payment is short and a house
+    or deed can still be sold, this sells or mortgages one instead of paying. *)

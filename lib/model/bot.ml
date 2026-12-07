@@ -4,6 +4,7 @@ type move =
   | Pass
   | Pay
   | Pay_fine
+  | Ack_card
   | Decline_trade
 
 let reserve = 200
@@ -35,19 +36,31 @@ let choose g id =
             if p.cash - price >= reserve then Some Buy
             else if p.cash >= price && completes_set g id i then Some Buy
             else Some Pass
-        | Awaiting_rent _ | Awaiting_tax _ -> Some Pay
+        | Awaiting_rent _ | Awaiting_tax _ | Awaiting_dues _ -> Some Pay
+        | Awaiting_card _ -> Some Ack_card
         | Awaiting_jail ->
             if p.cash - Game.jail_fine >= reserve then Some Pay_fine
             else Some Roll
         | Game_over _ -> None)
 
 let act ~roll g id =
+  (* Pay refuses while a house or deed can still be turned into cash. *)
+  let pay g =
+    match Game.pay g with
+    | Ok _ as ok -> ok
+    | Error _ -> (
+        match Game.choices g with
+        | Game.Sell (i, _) :: _ -> Game.sell i g
+        | Game.Mortgage (i, _) :: _ -> Game.mortgage i g
+        | _ -> Error "You can't raise more cash.")
+  in
   let step = function
     | Roll -> Game.roll (roll ()) g
     | Buy -> Game.buy g
     | Pass -> Game.pass g
-    | Pay -> Game.pay g
+    | Pay -> pay g
     | Pay_fine -> Game.pay_fine g
+    | Ack_card -> Game.ack_card ~dice:roll g
     | Decline_trade -> Game.decline_trade ~by:id g
   in
   match choose g id with

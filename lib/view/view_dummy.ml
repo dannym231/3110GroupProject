@@ -217,8 +217,8 @@ let build =
          })
     ~menu:
       [
-        item '1' "Build Mediterranean" View_state.Build;
-        item '2' "Build Baltic" View_state.Build;
+        item '1' "Build Mediterranean" (View_state.Build 1);
+        item '2' "Build Baltic" (View_state.Build 3);
         quit;
       ]
     ~log:[ "Alex may build on the brown set." ]
@@ -240,8 +240,8 @@ let mortgage =
          })
     ~menu:
       [
-        item 'm' "Mortgage" View_state.Mortgage;
-        item 'u' "Unmortgage" View_state.Unmortgage;
+        item 'm' "Mortgage" (View_state.Mortgage 5);
+        item 'u' "Unmortgage" (View_state.Unmortgage 35);
         quit;
       ]
     ~log:[ "Blake looks at mortgages." ]

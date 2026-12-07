@@ -47,6 +47,7 @@ let pp_move = function
   | Some Pass -> "Pass"
   | Some Pay -> "Pay"
   | Some Pay_fine -> "Pay_fine"
+  | Some Ack_card -> "Ack_card"
   | Some Decline_trade -> "Decline_trade"
   | None -> "None"
 

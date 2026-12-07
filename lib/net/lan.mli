@@ -21,6 +21,9 @@ val host :
   board:Board.t ->
   roll:(unit -> int * int) ->
   name:string ->
+  ?decks:Deck.t * Deck.t ->
+  ?seed:int ->
+  unit ->
   t
 (** Listen and return as soon as the waiting room exists. [port] 0 asks the OS
     for a port. The host is seated as the first player. *)

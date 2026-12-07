@@ -517,15 +517,16 @@ let normalize = function
   | command -> command
 
 let playable = function
-  | View_state.Roll | Buy | Pass | Pay | Accept_trade | Decline_trade
-  | Propose_trade _ ->
+  | View_state.Roll | Buy | Pass | Pay | Ack_card | Pay_jail | Use_jail_card
+  | Roll_doubles | Build _ | Sell _ | Mortgage _ | Unmortgage _ | Accept_trade
+  | Decline_trade | Propose_trade _ ->
       true
   | _ -> false
 
 let closed_error = Error (Disconnected "This connection is closed.")
 
-let host ~addr ~port ~board ~roll ~name =
-  let room = Room.create board ~roll name in
+let host ~addr ~port ~board ~roll ~name ?decks ?seed () =
+  let room = Room.create ?decks ?seed board ~roll name in
   let server =
     {
       room;

@@ -23,6 +23,8 @@ type seat = {
 
 type t = {
   board : Board.t;
+  decks : (Deck.t * Deck.t) option;
+  seed : int option;
   roll : unit -> int * int;
   host_id : string;
   mutex : Mutex.t;
@@ -49,13 +51,15 @@ let keep_chat chat =
   let extra = List.length chat - 50 in
   if extra <= 0 then chat else List.drop extra chat
 
-let create board ~roll raw =
+let create ?decks ?seed board ~roll raw =
   match name_of raw with
   | Error reason -> failwith reason
   | Ok name ->
       let host = { id = "p1"; name; connected = true } in
       {
         board;
+        decks;
+        seed;
         roll;
         host_id = host.id;
         mutex = Mutex.create ();
@@ -180,7 +184,7 @@ let start t ~player =
         if List.length playing < 2 then Error "Need at least two players."
         else
           let game =
-            Game.create t.board
+            Game.create ?decks:t.decks ?seed:t.seed t.board
               (List.map (fun seat -> (seat.id, seat.name)) playing)
           in
           let session = Session.create ~roll:t.roll ~chat:t.chat game in

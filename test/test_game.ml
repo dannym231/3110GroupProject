@@ -104,14 +104,35 @@ let tests =
            let g = new_game () in
            assert_bool "0" (is_error (Game.roll (0, 3) g));
            assert_bool "7" (is_error (Game.roll (7, 1) g)) );
-         ( "non-property squares just end the turn" >:: fun _ ->
-           (* 1+2 lands on Chance (cards come in MS3) *)
-           let g = ok (Game.roll (1, 2) (new_game ())) in
+         ( "a chance card waits until it is acknowledged" >:: fun _ ->
+           let decks =
+             match
+               Deck.of_string ~squares:6
+                 {|{"chance":[{"text":"Advance to Go. Collect $200.","effect":{"kind":"move_to","square":0}}],"community_chest":[{"text":"Bank error.","effect":{"kind":"collect","amount":1}}]}|}
+             with
+             | Ok decks -> decks
+             | Error e -> failwith e
+           in
+           let g =
+             Game.create ~decks board [ ("a", "Alex"); ("b", "Blake") ]
+           in
+           let drawn = ok (Game.roll (1, 2) g) in
+           assert_equal 3 (position drawn "a") ~printer:pp_int;
+           assert_equal "a" (Game.current drawn).id;
+           (match Game.phase drawn with
+           | Game.Awaiting_card { deck = Chance; card } ->
+               assert_equal "Advance to Go. Collect $200." card.text
+           | _ -> assert_failure "expected a Chance card");
+           let g = ok (Game.ack_card ~dice:(fun () -> (1, 1)) drawn) in
+           (* 3 -> 0 passes Go, so 1500 + 200. *)
+           assert_equal 0 (position g "a") ~printer:pp_int;
+           assert_equal 1700 (cash g "a") ~printer:pp_int;
            assert_equal "b" (Game.current g).id );
          ( "turns go Alex, Blake, Alex" >:: fun _ ->
            let g0 = new_game () in
-           let g1 = ok (Game.roll (1, 2) g0) in
-           let g2 = ok (Game.roll (1, 2) g1) in
+           (* 2+3 lands on Free Parking, so the turn changes hands. *)
+           let g1 = ok (Game.roll (2, 3) g0) in
+           let g2 = ok (Game.roll (2, 3) g1) in
            assert_equal [ "a"; "b"; "a" ]
              (List.map (fun g -> (Game.current g).id) [ g0; g1; g2 ]) );
          ( "same seed gives the same rolls" >:: fun _ ->
@@ -183,6 +204,185 @@ let tests =
            let cleared = ok (Game.decline_trade ~by:"a" pending) in
            assert_equal None (Game.pending_trade cleared);
            assert_equal 1500 (cash cleared "a") ~printer:pp_int );
+         ( "doubles roll again and the third sends the player to jail" >::
+           fun _ ->
+             let board =
+               match
+                 Board.of_string
+                   {|{"squares":[
+                     {"name":"Go","kind":"go"},
+                     {"name":"Park","kind":"free_parking"},
+                     {"name":"Park","kind":"free_parking"},
+                     {"name":"Park","kind":"free_parking"},
+                     {"name":"Park","kind":"free_parking"},
+                     {"name":"Jail","kind":"jail"}
+                   ]}|}
+               with
+               | Ok b -> b
+               | Error e -> failwith e
+             in
+             let g = Game.create board [ ("a", "Alex"); ("b", "Blake") ] in
+             let g = ok (Game.roll (1, 1) g) in
+             assert_equal "a" (Game.current g).id;
+             assert_equal 2 (position g "a") ~printer:pp_int;
+             let g = ok (Game.roll (1, 1) g) in
+             assert_equal 4 (position g "a") ~printer:pp_int;
+             let g = ok (Game.roll (1, 1) g) in
+             assert_equal 5 (position g "a") ~printer:pp_int;
+             assert_bool "in jail" (find g "a").in_jail;
+             assert_equal "b" (Game.current g).id );
+         ( "jail fine and a third missed roll" >:: fun _ ->
+             let board =
+               match
+                 Board.of_string
+                   {|{"squares":[
+                     {"name":"Go","kind":"go"},
+                     {"name":"Jail","kind":"jail"},
+                     {"name":"Go to Jail","kind":"go_to_jail"},
+                     {"name":"Free Parking","kind":"free_parking"}
+                   ]}|}
+               with
+               | Ok b -> b
+               | Error e -> failwith e
+             in
+             let roll a b g = ok (Game.roll (a, b) g) in
+             let start () = Game.create board [ ("a", "Alex"); ("b", "Blake") ] in
+             let waiting = roll 1 2 (roll 1 1 (start ())) in
+             assert_equal Game.Awaiting_jail (Game.phase waiting);
+             let freed = ok (Game.pay_fine waiting) in
+             assert_equal 1450 (cash freed "a") ~printer:pp_int;
+             assert_bool "left jail" (not (find freed "a").in_jail);
+             assert_equal Game.Awaiting_roll (Game.phase freed);
+             let g = roll 1 2 (roll 1 1 (start ())) in
+             let g = roll 1 2 g in
+             let g = roll 1 3 g in
+             let g = roll 1 2 g in
+             let g = roll 1 3 g in
+             let g = roll 1 2 g in
+             (* 1500 - 50 fine + 200 for passing Go. Blake passed Go twice. *)
+             assert_equal 1650 (cash g "a") ~printer:pp_int;
+             assert_equal 1900 (cash g "b") ~printer:pp_int;
+             assert_equal 0 (position g "a") ~printer:pp_int;
+             assert_bool "out" (not (find g "a").in_jail);
+             assert_equal "b" (Game.current g).id );
+         ( "one house changes the rent" >:: fun _ ->
+             let board =
+               match
+                 Board.of_string
+                   {|{"squares":[
+                     {"name":"Go","kind":"go"},
+                     {"name":"A","kind":"property","group":"brown","price":60,"rent":2,"house_cost":50,"house_rents":[10,30,90,160,250]},
+                     {"name":"B","kind":"property","group":"brown","price":60,"rent":4,"house_cost":50,"house_rents":[20,60,180,320,450]},
+                     {"name":"Park","kind":"free_parking"},
+                     {"name":"Park","kind":"free_parking"},
+                     {"name":"Park","kind":"free_parking"}
+                   ]}|}
+               with
+               | Ok b -> b
+               | Error e -> failwith e
+             in
+             let roll a b g = ok (Game.roll (a, b) g) in
+             let g = Game.create board [ ("a", "Alex"); ("b", "Blake") ] in
+             let g = ok (Game.buy (roll 1 1 g)) in
+             let g = ok (Game.buy (roll 2 3 g)) in
+             let g = roll 1 2 g in
+             let g = ok (Game.build 1 g) in
+             let g = roll 2 4 g in
+             let g = roll 1 3 g in
+             assert_equal
+               (Game.Awaiting_rent { square = 1; owner = "a"; amount = 10 })
+               (Game.phase g) );
+         ( "a mortgaged deed charges no rent" >:: fun _ ->
+             let board =
+               match
+                 Board.of_string
+                   {|{"squares":[
+                     {"name":"Go","kind":"go"},
+                     {"name":"Park","kind":"free_parking"},
+                     {"name":"Lot","kind":"property","group":"red","price":100,"rent":10,"house_cost":50,"house_rents":[20,40,80,160,320]},
+                     {"name":"Park","kind":"free_parking"}
+                   ]}|}
+               with
+               | Ok b -> b
+               | Error e -> failwith e
+             in
+             let g = Game.create board [ ("a", "Alex"); ("b", "Blake") ] in
+             let g = ok (Game.buy (ok (Game.roll (1, 1) g))) in
+             let g = ok (Game.mortgage 2 g) in
+             let g = ok (Game.roll (1, 2) g) in
+             let g = ok (Game.roll (1, 1) g) in
+             assert_equal Game.Awaiting_roll (Game.phase g);
+             assert_equal 1500 (cash g "b") ~printer:pp_int;
+             assert_equal (Some "a") (Game.owner g 2) );
+         ( "a short tax bankrupts the debtor" >:: fun _ ->
+             let board =
+               match
+                 Board.of_string
+                   {|{"squares":[
+                     {"name":"Go","kind":"go"},
+                     {"name":"Park","kind":"free_parking"},
+                     {"name":"Tax","kind":"tax","amount":2000},
+                     {"name":"Park","kind":"free_parking"}
+                   ]}|}
+               with
+               | Ok b -> b
+               | Error e -> failwith e
+             in
+             let g = Game.create board [ ("a", "Alex"); ("b", "Blake") ] in
+             let g = ok (Game.roll (1, 1) g) in
+             let g = ok (Game.pay g) in
+             assert_equal (Some "b") (Game.winner g);
+             assert_bool "bankrupt" (find g "a").bankrupt;
+             assert_equal 0 (cash g "a") ~printer:pp_int;
+             assert_equal 1500 (cash g "b") ~printer:pp_int );
+         ( "the buy prompt uses the real rent" >:: fun _ ->
+             let board =
+               match
+                 Board.of_string
+                   {|{"squares":[
+                     {"name":"Go","kind":"go"},
+                     {"name":"Park","kind":"free_parking"},
+                     {"name":"Reading","kind":"railroad","price":200},
+                     {"name":"Park","kind":"free_parking"},
+                     {"name":"Park","kind":"free_parking"},
+                     {"name":"Park","kind":"free_parking"},
+                     {"name":"Park","kind":"free_parking"},
+                     {"name":"Short Line","kind":"railroad","price":200}
+                   ]}|}
+               with
+               | Ok b -> b
+               | Error e -> failwith e
+             in
+             let g = Game.create board [ ("a", "Alex"); ("b", "Blake") ] in
+             let g = ok (Game.buy (ok (Game.roll (1, 1) g))) in
+             let g = ok (Game.roll (2, 3) g) in
+             let state = Play.snapshot g in
+             assert_equal
+               (View_state.Buy_or_pass { square = 7; price = 200; rent = 50 })
+               state.screen );
+         ( "pay waits while a deed can still be mortgaged" >:: fun _ ->
+             let board =
+               match
+                 Board.of_string
+                   {|{"squares":[
+                     {"name":"Go","kind":"go"},
+                     {"name":"Park","kind":"free_parking"},
+                     {"name":"Lot","kind":"property","group":"red","price":100,"rent":8},
+                     {"name":"Tax","kind":"tax","amount":2000}
+                   ]}|}
+               with
+               | Ok b -> b
+               | Error e -> failwith e
+             in
+             let g = Game.create board [ ("a", "Alex"); ("b", "Blake") ] in
+             let g = ok (Game.buy (ok (Game.roll (1, 1) g))) in
+             let g = ok (Game.roll (2, 3) g) in
+             assert_bool "must raise cash" (is_error (Game.pay g));
+             let g = ok (Game.mortgage 2 g) in
+             let g = ok (Game.pay g) in
+             assert_equal (Some "b") (Game.winner g);
+             assert_equal None (Game.owner g 2);
+             assert_equal 0 (cash g "a") ~printer:pp_int );
        ]
 
 (* A second 6-square board for tax and bankruptcy: 0 Go | 1 Free Parking |
@@ -236,6 +436,11 @@ let blake_owes_1800 () =
   let g = ok (Game.pay (ok (Game.roll (1, 2) g))) in
   let g = ok (Game.roll (1, 2) g) in
   ok (Game.roll (1, 4) g)
+
+(* Blake still owns Shack A, so he has to mortgage it before a short payment
+   counts as bankruptcy. The mortgage is $30. *)
+let blake_goes_broke () =
+  ok (Game.pay (ok (Game.mortgage 5 (blake_owes_1800 ()))))
 
 let tax_tests =
   "tax and bankruptcy tests"
@@ -307,16 +512,17 @@ let tax_tests =
              (Game.Awaiting_rent { square = 4; owner = "a"; amount = 1800 })
              (Game.phase g) );
          ( "can't pay rent: cash and deeds go to the owner" >:: fun _ ->
-           let g = ok (Game.pay (blake_owes_1800 ())) in
+           let g = blake_goes_broke () in
            assert_bool "Blake bankrupt" (bankrupt g "b");
            assert_equal 0 (cash g "b") ~printer:pp_int;
-           (* Alex: 1600 + Blake's last 1640 *)
-           assert_equal 3240 (cash g "a") ~printer:pp_int;
+           (* Alex: 1600 + Blake's 1640 + the $30 mortgage *)
+           assert_equal 3270 (cash g "a") ~printer:pp_int;
            assert_equal (Some "a") (Game.owner g 5);
+           assert_bool "mortgage stays" (Game.is_mortgaged g 5);
            assert_equal 1400 (cash g "c") ~printer:pp_int;
            assert_equal None (Game.winner g) );
          ( "bankrupt players are skipped" >:: fun _ ->
-           let g = ok (Game.pay (blake_owes_1800 ())) in
+           let g = blake_goes_broke () in
            assert_equal "c" (Game.current g).id;
            (* Casey 3 -> 0 on Go; Alex is next *)
            let g = ok (Game.roll (1, 2) g) in
@@ -326,7 +532,7 @@ let tax_tests =
            let g = ok (Game.roll (1, 3) g) in
            assert_equal "c" (Game.current g).id );
          ( "a bankrupt player can't trade" >:: fun _ ->
-           let g = ok (Game.pay (blake_owes_1800 ())) in
+           let g = blake_goes_broke () in
            assert_bool "to Blake"
              (is_error
                 (Game.propose_trade
@@ -340,7 +546,7 @@ let tax_tests =
                    }
                    g)) );
          ( "going bankrupt cancels your pending trade" >:: fun _ ->
-           let g = blake_owes_1800 () in
+           let g = ok (Game.mortgage 5 (blake_owes_1800 ())) in
            let g =
              ok
                (Game.propose_trade
