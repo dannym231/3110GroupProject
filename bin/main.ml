@@ -193,16 +193,10 @@ let run_lan open_game =
 let host ~port ?seed name =
   let board = load_board () in
   let roll = Dice.roller ?seed () in
-  run_lan (fun () ->
-      let listener = Net.listen ~addr:"0.0.0.0" port in
-      Fun.protect
-        ~finally:(fun () -> Unix.close listener)
-        (fun () ->
-          Printf.printf "Waiting on port %d for one player to join.\n%!" port;
-          Lan.accept listener ~board ~roll ~name))
+  run_lan (fun () -> Lan.host ~addr:"0.0.0.0" ~port ~board ~roll ~name)
 
 let rec lan_options ~allow_seed port seed = function
-  | [] -> (Option.value port ~default:Net.default_port, seed)
+  | [] -> (Option.value port ~default:Lan.default_port, seed)
   | "--port" :: value :: rest when Option.is_none port -> (
       match int_of_string_opt value with
       | Some p when p > 0 && p <= 65535 ->
@@ -238,7 +232,7 @@ let setup () =
             | Stay form -> loop form size
             | Launch choice -> Some choice)
       in
-      loop (View_setup.initial ~port:Net.default_port) (View.terminal_size ()))
+      loop (View_setup.initial ~port:Lan.default_port) (View.terminal_size ()))
 
 let run = function
   | [] -> (

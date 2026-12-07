@@ -2,4 +2,16 @@
 
 (library
  (name monopoly)
- (libraries unix threads ANSITerminal yojson))
+ (libraries
+  unix
+  threads
+  ANSITerminal
+  yojson
+  lwt
+  lwt.unix
+  conduit-lwt-unix
+  ipaddr
+  ipaddr.unix
+  websocket
+  websocket-lwt-unix
+  mirage-crypto-rng.unix))

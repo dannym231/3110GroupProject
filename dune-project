@@ -22,7 +22,13 @@
  (depends
   ocaml
   ansi-terminal
-  yojson)
+  yojson
+  lwt
+  conduit-lwt-unix
+  ipaddr
+  websocket
+  websocket-lwt-unix
+  mirage-crypto-rng)
  (tags
   ("add topics" "to describe" your project)))
 
