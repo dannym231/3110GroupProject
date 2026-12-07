@@ -1,0 +1,22 @@
+---
+group:
+  - name: Daniel McCance
+    netid: drm329
+  - name: Luca Occhipinti
+    netid: lo225
+  - name: Charlie Foley
+    netid: clf89
+  - name: Jaiden Grimminck
+    netid: jg2575
+
+publish: true
+
+title: "Monopoly"
+git-repo: "https://github.com/dannym231/3110GroupProject"
+# Replace with a public YouTube link before validate_gallery.py.
+demo-video-url: "https://www.youtube.com/watch?v=REPLACE_ME"
+
+desc: >
+  Monopoly is a terminal game for two to eight players. Play at one keyboard,
+  or have the host open a waiting room and let friends join over the local
+  network. Roll, buy property, pay rent, draw cards, and trade.
