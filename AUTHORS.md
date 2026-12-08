@@ -9,4 +9,4 @@ Team 21 – Team Happy
 
 ## Acknowledgments
 
-- **Libraries:** OUnit2 (testing), Yojson (JSON parsing), ANSITerminal (terminal display).
+- **Libraries:** OUnit2 (testing), Yojson (JSON parsing), ANSITerminal (terminal display), Lwt (concurrency), Conduit (network connections), ipaddr (IP addresses), websocket (LAN play), mirage-crypto-rng (randomness for the network stack).
