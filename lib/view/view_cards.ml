@@ -5,7 +5,8 @@ let plain = View_style.plain
 
 let kind_label = function
   | View_panel.Card card -> "Card: " ^ card.title
-  | View_panel.Deed square -> "Deed: " ^ square.name
+  | View_panel.Deed square ->
+      Printf.sprintf "Deed #%02d: %s" square.index square.name
 
 let detail = function
   | View_panel.Card card -> View_state.deck_name card.deck
@@ -18,9 +19,41 @@ let detail = function
         else if square.mortgaged then "Mortgaged"
         else "Open"
       in
+      let built = built ^ "  " ^ View_panel.group_name square.group in
       match square.price with
       | None -> built
       | Some n -> built ^ "  " ^ View_state.money n)
+
+let deed_actions (state : View_state.t) = function
+  | Some (View_panel.Deed square) ->
+      let free key (command : View_state.command) =
+        not
+          (List.exists
+             (fun (item : View_state.menu_item) ->
+               Char.lowercase_ascii item.key = key && item.command <> command)
+             state.menu)
+      in
+      let labels =
+        List.filter_map
+          (fun (item : View_state.menu_item) ->
+            match item.command with
+            | View_state.Build i when i = square.index && free 'b' item.command
+              ->
+                Some "[B] Build"
+            | View_state.Sell i when i = square.index && free 's' item.command
+              ->
+                Some "[S] Sell"
+            | View_state.Mortgage i
+              when i = square.index && free 'm' item.command ->
+                Some "[M] Mortgage"
+            | View_state.Unmortgage i
+              when i = square.index && free 'u' item.command ->
+                Some "[U] Unmortgage"
+            | _ -> None)
+          state.menu
+      in
+      if labels = [] then [] else [ line (String.concat "   " labels) ]
+  | _ -> []
 
 let box_line style text =
   let inner = card_w - 2 in
@@ -77,6 +110,11 @@ let render ~width:_ ~selected ~local state player =
         | None -> 0
         | Some n -> if total = 0 then 0 else View_panel.item_index items n
       in
+      let chosen =
+        match selected with
+        | None -> None
+        | Some _ -> List.nth_opt items index
+      in
       let start = if total = 0 then 0 else index / page_size * page_size in
       let page = items |> List.drop start |> List.take page_size in
       let grid =
@@ -98,11 +136,12 @@ let render ~width:_ ~selected ~local state player =
               (total - List.length p.cards))
       :: [] :: grid
       @
-      if total > page_size then
-        [
-          line
-            (Printf.sprintf "Items %d-%d of %d" (start + 1)
-               (start + List.length page)
-               total);
-        ]
-      else []
+      (if total > page_size then
+         [
+           line
+             (Printf.sprintf "Items %d-%d of %d" (start + 1)
+                (start + List.length page)
+                total);
+         ]
+       else [])
+      @ deed_actions state chosen

@@ -46,6 +46,7 @@ type t = {
   chat_scroll : int;
   prompt_yes : bool;
   local_notice : string option;
+  menu_page : int;
 }
 
 let initial ?local_player (state : View_state.t) =
@@ -78,10 +79,34 @@ let initial ?local_player (state : View_state.t) =
     chat_scroll = 0;
     prompt_yes = true;
     local_notice = None;
+    menu_page = 0;
   }
 
 let inventory_player (state : View_state.t) ui =
   View_state.player state (Option.value ui.local_player ~default:state.current)
+
+let property_command (command : View_state.command) =
+  match command with
+  | View_state.Build _ | View_state.Sell _ | View_state.Mortgage _
+  | View_state.Unmortgage _ ->
+      true
+  | _ -> false
+
+let paged_property (item : View_state.menu_item) =
+  property_command item.command && item.key >= '1' && item.key <= '9'
+
+let property_items (state : View_state.t) = List.filter paged_property state.menu
+let page_count n = if n = 0 then 1 else (n + 8) / 9
+
+let clamp_page n page =
+  if n = 0 then 0 else max 0 (min page (page_count n - 1))
+
+let property_page (state : View_state.t) ui =
+  let items = property_items state in
+  let total = List.length items in
+  let page = clamp_page total ui.menu_page in
+  let visible = items |> List.drop (page * 9) |> List.take 9 in
+  (visible, page, page_count total, total)
 
 let reconcile state ui =
   let count =
@@ -90,7 +115,13 @@ let reconcile state ui =
     | Some player -> List.length (View_panel.items state player)
   in
   let card_index = if count = 0 then 0 else min ui.card_index (count - 1) in
-  { ui with card_index = max 0 card_index; chat_scroll = max 0 ui.chat_scroll }
+  let menu_page = clamp_page (List.length (property_items state)) ui.menu_page in
+  {
+    ui with
+    card_index = max 0 card_index;
+    chat_scroll = max 0 ui.chat_scroll;
+    menu_page;
+  }
 
 let trade_attention (state : View_state.t) ui =
   match state.pending_trade with
@@ -178,10 +209,12 @@ let drop_last text =
     String.sub text 0 (boundary (String.length text - 1))
 
 let help =
-  "/roll /buy /pass /pay /accept /decline /cancel  /board /cards /table  \
-   /trade [player] give $cash #squares for $cash #squares"
+  "/roll /buy /pass /pay /ack /fine /card /build N /sell N /mortgage N \
+   /unmortgage N /accept /decline /cancel /quit  /board /cards /table  /trade \
+   [player] give $cash [#squares] for $cash [#squares]"
 
-let usage = "Usage: /trade [player] give $cash #squares for $cash #squares"
+let usage =
+  "Usage: /trade [player] give $cash [#squares] for $cash [#squares]"
 
 let words text =
   text |> String.trim |> String.split_on_char ' '
@@ -227,60 +260,79 @@ let notice ui msg = { ui with chat_buffer = ""; local_notice = Some msg }
 let done_ui ui =
   { ui with chat_buffer = ""; focus = Viewport; local_notice = None }
 
-(* shortcut: a player name is one word here; a multi-word name has to be the
-   player id. *)
+let one_square tok =
+  match parse_squares tok with
+  | Some [ n ] -> Some n
+  | _ -> None
+
+let rec split_give acc = function
+  | [] -> (List.rev acc, None)
+  | "give" :: rest -> (List.rev acc, Some rest)
+  | word :: rest -> split_give (word :: acc) rest
+
+(* A half is cash, an optional squares token, then "for" or the end. *)
+let parse_half = function
+  | cash :: "for" :: rest -> Some (cash, "-", rest)
+  | cash :: squares :: "for" :: rest -> Some (cash, squares, rest)
+  | [ cash; squares ] -> Some (cash, squares, [])
+  | [ cash ] -> Some (cash, "-", [])
+  | _ -> None
+
 let parse_trade (state : View_state.t) ui rest =
-  let named, rest =
-    match rest with
-    | "give" :: rest -> (None, rest)
-    | name :: "give" :: rest -> (Some name, rest)
-    | _ -> (None, [])
-  in
   let bad = (notice ui usage, None) in
-  match rest with
-  | [ cash1; squares1; "for"; cash2; squares2 ] -> (
-      match
-        ( parse_cash cash1,
-          parse_squares squares1,
-          parse_cash cash2,
-          parse_squares squares2 )
-      with
-      | ( Some offer_cash,
-          Some offer_squares,
-          Some request_cash,
-          Some request_squares ) -> (
-          let self = Option.value ui.local_player ~default:state.current in
-          let target =
-            match named with
-            | Some token -> (
-                match find_player state token with
-                | None -> Error "That player is not in the game."
-                | Some p when p.id = self -> Error "Trade with someone else."
-                | Some p -> Ok p.id)
-            | None -> (
-                match
-                  List.filter
-                    (fun (p : View_state.player) -> p.id <> self)
-                    state.players
-                with
-                | [ only ] -> Ok only.id
-                | _ -> Error "Name the other player.")
-          in
-          match target with
-          | Error msg -> (notice ui msg, None)
-          | Ok to_player ->
-              ( done_ui ui,
-                Some
-                  (View_state.Propose_trade
-                     {
-                       to_player;
-                       offer_cash;
-                       offer_squares;
-                       request_cash;
-                       request_squares;
-                     }) ))
-      | _ -> bad)
-  | _ -> bad
+  match split_give [] rest with
+  | _, None -> bad
+  | named, Some rest -> (
+      match parse_half rest with
+      | None -> bad
+      | Some (cash1, squares1, rest) -> (
+          match parse_half rest with
+          | Some (cash2, squares2, []) -> (
+              match
+                ( parse_cash cash1,
+                  parse_squares squares1,
+                  parse_cash cash2,
+                  parse_squares squares2 )
+              with
+              | ( Some offer_cash,
+                  Some offer_squares,
+                  Some request_cash,
+                  Some request_squares ) -> (
+                  let self =
+                    Option.value ui.local_player ~default:state.current
+                  in
+                  let target =
+                    match named with
+                    | [] -> (
+                        match
+                          List.filter
+                            (fun (p : View_state.player) -> p.id <> self)
+                            state.players
+                        with
+                        | [ only ] -> Ok only.id
+                        | _ -> Error "Name the other player.")
+                    | words -> (
+                        match find_player state (String.concat " " words) with
+                        | None -> Error "That player is not in the game."
+                        | Some p when p.id = self ->
+                            Error "Trade with someone else."
+                        | Some p -> Ok p.id)
+                  in
+                  match target with
+                  | Error msg -> (notice ui msg, None)
+                  | Ok to_player ->
+                      ( done_ui ui,
+                        Some
+                          (View_state.Propose_trade
+                             {
+                               to_player;
+                               offer_cash;
+                               offer_squares;
+                               request_cash;
+                               request_squares;
+                             }) ))
+              | _ -> bad)
+          | _ -> bad))
 
 let parse_slash state ui text =
   match words text with
@@ -294,6 +346,22 @@ let parse_slash state ui text =
       | "/buy", [] -> (done_ui ui, Some View_state.Buy)
       | "/pass", [] -> (done_ui ui, Some View_state.Pass)
       | "/pay", [] -> (done_ui ui, Some View_state.Pay)
+      | "/ack", [] -> (done_ui ui, Some View_state.Ack_card)
+      | "/fine", [] -> (done_ui ui, Some View_state.Pay_jail)
+      | "/card", [] -> (done_ui ui, Some View_state.Use_jail_card)
+      | "/quit", [] -> (done_ui ui, Some View_state.Quit)
+      | (("/build" | "/sell" | "/mortgage" | "/unmortgage") as verb), [ tok ] -> (
+          match one_square tok with
+          | None -> (notice ui "Name one square, like #3.", None)
+          | Some i ->
+              let command =
+                match verb with
+                | "/sell" -> View_state.Sell i
+                | "/mortgage" -> View_state.Mortgage i
+                | "/unmortgage" -> View_state.Unmortgage i
+                | _ -> View_state.Build i
+              in
+              (done_ui ui, Some command))
       | "/accept", [] -> (done_ui ui, Some View_state.Accept_trade)
       | "/decline", [] -> (done_ui ui, Some View_state.Decline_trade)
       | "/cancel", [] -> (done_ui ui, Some View_state.Cancel_trade)
@@ -303,12 +371,13 @@ let parse_slash state ui text =
 
 let submit_chat state ui =
   let text = String.trim ui.chat_buffer in
-  if text = "" then ({ ui with chat_buffer = "" }, None)
+  if text = "" then
+    ({ ui with chat_buffer = ""; focus = Viewport; local_notice = None }, None)
   else if text.[0] = '/' then parse_slash state ui text
   else (done_ui ui, Some (View_state.Send_chat text))
 
 let chat_update state ui ~scroll_limit = function
-  | Escape | Tab -> ({ ui with focus = Viewport }, None)
+  | Escape | Tab -> ({ ui with focus = Viewport; local_notice = None }, None)
   | Backspace -> ({ ui with chat_buffer = drop_last ui.chat_buffer }, None)
   | Enter -> submit_chat state ui
   | Arrow Up ->
@@ -365,15 +434,80 @@ let move_cards state ui direction =
   let index = View_panel.item_index items ui.card_index in
   { ui with card_index = View_panel.item_index items (index + step) }
 
-let rec update state ui ~scroll_limit key =
+let action_command (state : View_state.t) key =
+  let key = Char.lowercase_ascii key in
+  match
+    List.find_opt
+      (fun (item : View_state.menu_item) ->
+        (not (paged_property item)) && Char.lowercase_ascii item.key = key)
+      state.menu
+  with
+  | Some item -> Some item.command
+  | None -> None
+
+let cards_action (state : View_state.t) ui key =
+  if ui.viewport <> Cards then None
+  else
+    let items = inventory_items state ui in
+    match List.nth_opt items (View_panel.item_index items ui.card_index) with
+    | Some (View_panel.Deed square) ->
+        let want =
+          match Char.lowercase_ascii key with
+          | 'b' -> Some `Build
+          | 's' -> Some `Sell
+          | 'm' -> Some `Mortgage
+          | 'u' -> Some `Unmortgage
+          | _ -> None
+        in
+        Option.bind want (fun want ->
+            List.find_map
+              (fun (item : View_state.menu_item) ->
+                match (want, item.command) with
+                | `Build, View_state.Build i when i = square.index ->
+                    Some item.command
+                | `Sell, View_state.Sell i when i = square.index ->
+                    Some item.command
+                | `Mortgage, View_state.Mortgage i when i = square.index ->
+                    Some item.command
+                | `Unmortgage, View_state.Unmortgage i
+                  when i = square.index ->
+                    Some item.command
+                | _ -> None)
+              state.menu)
+    | _ -> None
+
+let demo_nav key =
+  match Char.lowercase_ascii key with
+  | 'n' | ']' -> Some View_state.Next
+  | 'p' | '[' -> Some View_state.Prev
+  | _ -> None
+
+let property_key state ui key =
+  let items = property_items state in
+  let total = List.length items in
+  let pages = page_count total in
+  let page = clamp_page total ui.menu_page in
+  match key with
+  | '0' when pages > 1 ->
+      Some ({ ui with menu_page = (page + 1) mod pages }, None)
+  | '1' .. '9' when total > 0 -> (
+      let visible = items |> List.drop (page * 9) |> List.take 9 in
+      let n = Char.code key - Char.code '1' in
+      match List.nth_opt visible n with
+      | Some item -> Some (ui, Some item.command)
+      | None -> None)
+  | _ -> None
+
+let rec update ?(demo = false) state ui ~scroll_limit key =
   let stay ui = (ui, None) in
+  let on_board = View_screens.on_board state.View_state.screen in
   if ui.detail = None && ui.focus = Chat then
     chat_update state ui ~scroll_limit key
   else if is_quit key then (ui, Some View_state.Quit)
   else if ui.detail = None && ui.focus = Prompt && answers_trade state ui then
     prompt_update ui key
   else if ui.detail = None && ui.focus = Prompt then
-    update state { ui with focus = Viewport } ~scroll_limit key
+    update ~demo state { ui with focus = Viewport } ~scroll_limit key
   else
     match (ui.detail, key) with
     | Some _, Escape -> stay { ui with detail = None; scroll = 0 }
@@ -383,28 +517,52 @@ let rec update state ui ~scroll_limit key =
         stay { ui with scroll = max 0 (min last (min last ui.scroll + step)) }
     | Some _, _ -> stay ui
     | None, Letter key -> (
-        match menu_command state key with
-        | Some command -> (ui, Some command)
-        | None when answers_trade state ui && (key = 'y' || key = 'Y') ->
-            (ui, Some View_state.Accept_trade)
-        | None -> (
+        let switched =
+          if not on_board then None
+          else
             match key with
-            | '1' -> stay { ui with viewport = Board }
-            | '2' -> stay { ui with viewport = Cards }
-            | '3' -> stay { ui with viewport = Table }
-            | '/' ->
-                stay
-                  {
-                    ui with
-                    focus = Chat;
-                    chat_buffer =
-                      (if ui.chat_buffer = "" then "/" else ui.chat_buffer);
-                  }
-            | _ -> (ui, command_of_key state key)))
+            | '!' -> Some Board
+            | '@' -> Some Cards
+            | '#' -> Some Table
+            | _ -> None
+        in
+        match switched with
+        | Some viewport -> stay { ui with viewport }
+        | None -> (
+            match action_command state key with
+            | Some command -> (ui, Some command)
+            | None -> (
+                match property_key state ui key with
+                | Some step -> step
+                | None -> (
+                    match if on_board then cards_action state ui key else None with
+                    | Some command -> (ui, Some command)
+                    | None -> (
+                        let unclaimed = menu_command state key = None in
+                        match key with
+                        | ('y' | 'Y') when answers_trade state ui && unclaimed ->
+                            (ui, Some View_state.Accept_trade)
+                        | ('n' | 'N') when answers_trade state ui && unclaimed ->
+                            (ui, Some View_state.Decline_trade)
+                        | '/' ->
+                            stay
+                              {
+                                ui with
+                                focus = Chat;
+                                chat_buffer =
+                                  (if ui.chat_buffer = "" then "/"
+                                   else ui.chat_buffer);
+                              }
+                        | _ -> (
+                            match if demo then demo_nav key else None with
+                            | Some command -> (ui, Some command)
+                            | None -> stay ui))))))
     | None, Tab ->
         let focus = if answers_trade state ui then Prompt else Chat in
         stay { ui with focus }
+    | None, Enter when not on_board -> stay ui
     | None, Enter -> stay (open_detail state ui)
+    | None, Arrow _ when not on_board -> stay ui
     | None, Arrow direction -> (
         match ui.viewport with
         | Board -> stay { ui with tile = move_tile state ui.tile direction }

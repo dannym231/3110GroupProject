@@ -30,7 +30,7 @@ let show_reconnect size message =
       View_style.line "Reconnecting...";
       View_style.line message;
       View_style.line "";
-      View_style.line "Esc quits";
+      View_style.line "Esc or Q quits";
     ]
 
 let rec reconnect session size message =
@@ -39,7 +39,10 @@ let rec reconnect session size message =
     if Unix.gettimeofday () >= until then `Again
     else
       match View.poll_event ~size with
-      | Some (Key Escape) | Some End_of_input -> `Quit
+      | Some (Key Escape)
+      | Some (Key (Letter ('q' | 'Q')))
+      | Some End_of_input ->
+          `Quit
       | Some (Resize size) ->
           show_reconnect size message;
           pause until
@@ -82,6 +85,7 @@ and game session snapshot size =
       | Some End_of_input -> ()
       | Some (Key key) -> (
           let next_ui, command = View.update ~size state ui key in
+          let show = ui <> next_ui || Option.is_some error in
           match command with
           | Some View_state.Quit -> ()
           | Some (View_state.Send_chat text) -> (
@@ -91,7 +95,7 @@ and game session snapshot size =
                     (View.reconcile fresh.view next_ui)
                     size None (next_poll ()) ~redraw:true
               | Ok (Lan.Lobby _) ->
-                  loop snapshot next_ui size error due ~redraw:(ui <> next_ui)
+                  loop snapshot next_ui size None due ~redraw:show
               | Error (Lan.Rejected reason) ->
                   loop snapshot next_ui size (Some reason) due ~redraw:true
               | Error (Lan.Ended reason) -> failwith reason
@@ -105,8 +109,9 @@ and game session snapshot size =
                 | command -> command
               in
               match command with
-              | Roll | Buy | Pass | Pay | Accept_trade | Decline_trade
-              | Propose_trade _ -> (
+              | Roll | Buy | Pass | Pay | Ack_card | Pay_jail | Use_jail_card
+              | Roll_doubles | Build _ | Sell _ | Mortgage _ | Unmortgage _
+              | Accept_trade | Decline_trade | Propose_trade _ -> (
                   match
                     Lan.submit session ~revision:snapshot.revision command
                   with
@@ -115,7 +120,7 @@ and game session snapshot size =
                         (View.reconcile fresh.view next_ui)
                         size None (next_poll ()) ~redraw:true
                   | Ok (Lan.Lobby _) ->
-                      loop snapshot next_ui size error due ~redraw:(ui <> next_ui)
+                      loop snapshot next_ui size None due ~redraw:show
                   | Error (Lan.Rejected reason) ->
                       loop snapshot next_ui size (Some reason) due ~redraw:true
                   | Error (Lan.Ended reason) -> failwith reason
@@ -123,8 +128,8 @@ and game session snapshot size =
                       failwith reason
                   | Error (Lan.Disconnected reason) ->
                       reconnect session size reason)
-              | _ -> loop snapshot next_ui size error due ~redraw:(ui <> next_ui))
-          | None -> loop snapshot next_ui size error due ~redraw:(ui <> next_ui))
+              | _ -> loop snapshot next_ui size None due ~redraw:show)
+          | None -> loop snapshot next_ui size None due ~redraw:show)
   in
   loop snapshot
     (View.initial ~local_player snapshot.view)
@@ -135,7 +140,8 @@ and lobby_loop session lobby size =
     let you = Lan.player session in
     let host = you = lobby.Room.host in
     if redraw then
-      View.show (View_lobby.render ~port:(Lan.port session) ~you lobby ui);
+      View.show
+        (View_lobby.render ~size ~port:(Lan.port session) ~you lobby ui);
     if Unix.gettimeofday () >= due then
       match Lan.poll session with
       | Ok (Lan.Lobby fresh) when fresh.revision = lobby.revision ->

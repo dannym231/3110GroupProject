@@ -17,14 +17,78 @@ open View_input
 let line = View_style.line
 let title = View_style.title
 
+let paged (item : View_state.menu_item) =
+  match item.command with
+  | View_state.Build _ | View_state.Sell _ | View_state.Mortgage _
+  | View_state.Unmortgage _ ->
+      item.key >= '1' && item.key <= '9'
+  | _ -> false
+
 let menu (state : View_state.t) =
   state.menu
   |> List.filter_map (fun (item : View_state.menu_item) ->
-      if item.command = View_state.Quit then None
+      if item.command = View_state.Quit || paged item then None
       else
         Some
           (Printf.sprintf "[%c] %s" (Char.uppercase_ascii item.key) item.label))
   |> String.concat "   "
+
+let property_lines (state : View_state.t) (ui : View_input.t) =
+  let visible, page, pages, total = View_input.property_page state ui in
+  if total = 0 then []
+  else
+    List.map
+      (fun (item : View_state.menu_item) ->
+        line
+          (Printf.sprintf "[%c] %s" (Char.uppercase_ascii item.key) item.label))
+      visible
+    @ (if pages > 1 then
+         [
+           line
+             (Printf.sprintf "Properties %d/%d   [0] more" (page + 1) pages);
+         ]
+       else [])
+    @ [ [] ]
+
+let tile_summary (state : View_state.t) index =
+  match View_state.square state index with
+  | None -> []
+  | Some sq when sq.group = View_state.None && sq.price = None -> []
+  | Some sq ->
+      let owner =
+        match sq.owner with
+        | None -> "Unowned"
+        | Some id -> View_state.player_name state id
+      in
+      let money =
+        match (sq.price, sq.rent) with
+        | Some price, Some rent ->
+            Printf.sprintf "Price %s  Rent %s" (View_state.money price)
+              (View_state.money rent)
+        | Some price, None -> "Price " ^ View_state.money price
+        | None, _ -> ""
+      in
+      let built =
+        if sq.mortgaged then "Mortgaged"
+        else if sq.hotel then "Hotel"
+        else if sq.houses > 0 then Printf.sprintf "%d houses" sq.houses
+        else "Open"
+      in
+      let bits = List.filter (fun bit -> bit <> "") [ owner; money; built ] in
+      [ line (String.concat "  |  " bits) ]
+
+let waiting (state : View_state.t) =
+  let actionable =
+    List.exists
+      (fun (item : View_state.menu_item) -> item.command <> View_state.Quit)
+      state.menu
+  in
+  if (not (View_screens.on_board state.screen)) || actionable then []
+  else
+    [
+      line
+        ("Waiting for " ^ View_state.player_name state state.current ^ ".");
+    ]
 
 let recent (state : View_state.t) =
   state.log |> List.rev |> List.take 3 |> List.rev
@@ -50,15 +114,19 @@ let board_center state (ui : View_input.t) ~preview =
           line
             (Printf.sprintf "Tile %02d  |  %s" index
                (View_state.square_name state index));
-          [];
         ]
+        @ tile_summary state index
+        @ [ [] ]
   in
+  let properties = property_lines state ui in
   [ [] ] @ selection
   @ (if preview then [ preview_note; [] ] else [])
-  @ (if prompt = [] && actions = "" then []
+  @ waiting state
+  @ (if prompt = [] && actions = "" && properties = [] then []
      else
        (title "TURN ACTION" :: prompt)
-       @ if actions = "" then [ [] ] else [ []; line actions; [] ])
+       @ (if actions = "" then [] else [ []; line actions ])
+       @ (if properties = [] then [ [] ] else [] :: properties))
   @ (title "RECENT ACTIVITY" :: recent state)
   |> wrap (View_board.center_width - 4)
   |> List.map (fun row -> View_style.plain "  " :: row)
@@ -121,10 +189,12 @@ let join sidebar_w left right =
 
 let header (state : View_state.t) (ui : View_input.t) =
   let where =
-    match ui.viewport with
-    | Board -> "BOARD"
-    | Cards -> "CARDS"
-    | Table -> "TABLE"
+    if not (View_screens.on_board state.screen) then ""
+    else
+      match ui.viewport with
+      | Board -> "BOARD"
+      | Cards -> "CARDS"
+      | Table -> "TABLE"
   in
   let last_roll =
     match state.last_dice with
@@ -133,36 +203,67 @@ let header (state : View_state.t) (ui : View_input.t) =
         Printf.sprintf "  |  Last roll %d + %d = %d" d.die1 d.die2
           (d.die1 + d.die2)
   in
-  title ("MONOPOLY  " ^ where)
+  title (if where = "" then "MONOPOLY" else "MONOPOLY  " ^ where)
   @ line
       (Printf.sprintf "   Turn %02d  |  %s to play%s" state.turn
          (View_state.player_name state state.current)
          last_roll)
 
 let tab (ui : View_input.t) key label viewport =
-  if ui.viewport = viewport then Printf.sprintf ">%c %s" key label
-  else Printf.sprintf "[%c] %s" key label
+  if ui.viewport = viewport then Printf.sprintf ">%s %s" key label
+  else Printf.sprintf "[%s] %s" key label
+
+let property_hint (state : View_state.t) (ui : View_input.t) =
+  let _, _, pages, total = View_input.property_page state ui in
+  if total = 0 then ""
+  else
+    let more = if pages > 1 then "  [0] More" else "" in
+    if total = 1 then "[1] Property" ^ more
+    else Printf.sprintf "[1-%d] Properties%s" (min 9 total) more
 
 let bottom (state : View_state.t) (ui : View_input.t) ~demo =
-  let actions = menu state in
+  let on_board = View_screens.on_board state.screen in
   let tabs =
-    String.concat "   "
-      [
-        tab ui '1' "Board" Board;
-        tab ui '2' "Cards" Cards;
-        tab ui '3' "Table" Table;
-      ]
+    if not on_board then ""
+    else
+      String.concat "   "
+        [
+          tab ui "Shift+1" "Board" Board;
+          tab ui "Shift+2" "Cards" Cards;
+          tab ui "Shift+3" "Table" Table;
+        ]
   in
-  let line1 = if actions = "" then tabs else actions ^ "   " ^ tabs in
-  let answer =
-    if View_input.answers_trade state ui then
-      "[Y] Accept   [Tab] [N] Decline   "
-    else ""
+  let line1 =
+    [ menu state; property_hint state ui; tabs ]
+    |> List.filter (fun part -> part <> "")
+    |> String.concat "  "
   in
-  let browse = if demo then "[N/P] Browse   " else "" in
+  let pay_owns_yes =
+    List.exists
+      (fun (item : View_state.menu_item) ->
+        Char.lowercase_ascii item.key = 'y' && item.command = View_state.Pay)
+      state.menu
+  in
   let line2 =
-    answer ^ "[Tab] Chat   [/] Command   [Arrows] Move   [Enter] Inspect   "
-    ^ browse ^ "[Q] Quit"
+    match ui.focus with
+    | Chat -> "[Enter] Send   [Esc] Board   [Up/Down] History"
+    | Prompt ->
+        "[Left/Right] Choose   [Enter] Confirm   [Y/N] Answer   [Tab] Chat   \
+         [Esc] Board   [Q] Quit"
+    | Viewport ->
+        let answer =
+          if not (View_input.answers_trade state ui) then ""
+          else if pay_owns_yes then "[Tab] Trade, then chat   "
+          else "[Y] Accept   [N] Decline   "
+        in
+        let chat =
+          if View_input.answers_trade state ui && pay_owns_yes then ""
+          else "[Tab] Chat   "
+        in
+        let browse = if demo then "[ and ] Browse   " else "" in
+        answer ^ chat
+        ^ "[/] Command   [Arrows] Move   [Enter] Inspect   " ^ browse
+        ^ "[Q] Quit"
   in
   (line line1, line line2)
 

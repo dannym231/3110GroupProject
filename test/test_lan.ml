@@ -54,11 +54,11 @@ let await_lobby_chat peer text =
       | _ -> None)
     (Unix.gettimeofday () +. 2.)
 
-let with_server ?name ~roll f =
+let with_server ?name ?decks ~roll f =
   let host =
     Lan.host ~addr:"127.0.0.1" ~port:0 ~board ~roll
       ~name:(Option.value name ~default:"Alex")
-      ()
+      ?decks ()
   in
   Fun.protect ~finally:(fun () -> Lan.close host) (fun () ->
       f host (Lan.port host))
@@ -590,6 +590,107 @@ let join_after_silent_peer () =
           assert_equal 1 lobby.revision;
           assert_equal lobby.revision (lobby_of (Lan.poll guest)).revision))
 
+let decks text =
+  match Deck.of_string ~squares:40 text with
+  | Ok decks -> decks
+  | Error reason -> failwith reason
+
+let queue rolls =
+  let rolls = ref rolls in
+  fun () ->
+    match !rolls with
+    | dice :: rest ->
+        rolls := rest;
+        dice
+    | [] -> assert_failure "the test ran out of dice"
+
+let mortgage_round_trip () =
+  with_game
+    ~roll:(queue [ (1, 2); (4, 6) ])
+    (fun host guest ->
+      let start = play (Lan.poll host) in
+      let offered = play (submit host start Roll) in
+      let bought = play (submit host offered Buy) in
+      let back = play (submit guest bought Roll) in
+      await_play host back;
+      let mortgaged = play (submit host back (View_state.Mortgage 3)) in
+      assert_bool "mortgaged"
+        (View_state.square mortgaged.view 3 |> Option.get).mortgaged;
+      let open_again = play (submit host mortgaged (View_state.Unmortgage 3)) in
+      await_play guest open_again;
+      assert_bool "unmortgaged"
+        (not (View_state.square open_again.view 3 |> Option.get).mortgaged))
+
+let build_and_sell_round_trip () =
+  with_server
+    ~decks:
+      (decks
+         {|{"chance":[{"text":"Advance to Mediterranean Avenue.","effect":{"kind":"move_to","square":1}}],"community_chest":[{"text":"Bank error in your favor. Collect $1.","effect":{"kind":"collect","amount":1}}]}|})
+    ~roll:(queue [ (1, 2); (4, 6); (1, 3); (1, 2) ])
+    (fun host port ->
+      let guest = join port "Blake" in
+      Fun.protect ~finally:(fun () -> Lan.close guest) (fun () ->
+          let start = play (Lan.start host) in
+          await_play guest start;
+          let offered = play (submit host start Roll) in
+          let bought = play (submit host offered Buy) in
+          let host_turn = play (submit guest bought Roll) in
+          let chance = play (submit host host_turn Roll) in
+          let moved = play (submit host chance Ack_card) in
+          let both = play (submit host moved Buy) in
+          let deed = play (submit guest both Roll) in
+          let ready = play (submit guest deed Pass) in
+          await_play host ready;
+          let built = play (submit host ready (View_state.Build 1)) in
+          assert_equal 1 (View_state.square built.view 1 |> Option.get).houses;
+          let sold = play (submit host built (View_state.Sell 1)) in
+          await_play guest sold;
+          assert_equal 0 (View_state.square sold.view 1 |> Option.get).houses))
+
+let jail_commands_round_trip () =
+  with_server
+    ~decks:
+      (decks
+         {|{"chance":[{"text":"Go to jail.","effect":{"kind":"go_to_jail"}}],"community_chest":[{"text":"Collect $10.","effect":{"kind":"collect","amount":10}}]}|})
+    ~roll:(queue [ (3, 4); (1, 1); (2, 6) ])
+    (fun host port ->
+      let guest = join port "Blake" in
+      Fun.protect ~finally:(fun () -> Lan.close guest) (fun () ->
+          let start = play (Lan.start host) in
+          let drawn = play (submit host start Roll) in
+          let jailed = play (submit host drawn Ack_card) in
+          assert_bool "in jail" (player jailed host).in_jail;
+          let chest = play (submit guest jailed Roll) in
+          let again = play (submit guest chest Ack_card) in
+          let host_turn = play (submit guest again Roll) in
+          await_play host host_turn;
+          let free = play (submit host host_turn View_state.Pay_jail) in
+          await_play guest free;
+          assert_bool "paid the fine" (not (player free host).in_jail);
+          assert_equal 1450 (player free host).cash))
+
+let jail_card_round_trip () =
+  with_server
+    ~decks:
+      (decks
+         {|{"chance":[{"text":"Go to jail.","effect":{"kind":"go_to_jail"}}],"community_chest":[{"text":"Get out of jail free.","effect":{"kind":"get_out_of_jail_free"}}]}|})
+    ~roll:(queue [ (1, 1); (2, 3); (4, 6) ])
+    (fun host port ->
+      let guest = join port "Blake" in
+      Fun.protect ~finally:(fun () -> Lan.close guest) (fun () ->
+          let start = play (Lan.start host) in
+          let drawn = play (submit host start Roll) in
+          let kept = play (submit host drawn Ack_card) in
+          assert_equal 1 (List.length (player kept host).cards);
+          let chance = play (submit host kept Roll) in
+          let jailed = play (submit host chance Ack_card) in
+          assert_bool "jailed with the card" (player jailed host).in_jail;
+          let host_turn = play (submit guest jailed Roll) in
+          let free = play (submit host host_turn View_state.Use_jail_card) in
+          await_play guest free;
+          assert_bool "card used" (not (player free host).in_jail);
+          assert_equal 0 (List.length (player free host).cards)))
+
 let lobby_screen () =
   let you = "p1" in
   let lobby =
@@ -680,4 +781,12 @@ let () =
            ( "host times out a silent peer and accepts the next guest"
            >:: fun _ -> join_after_silent_peer () );
            ("the lobby shows Start only to the host" >:: fun _ -> lobby_screen ());
+           ( "mortgage and unmortgage reach the other player" >:: fun _ ->
+             mortgage_round_trip () );
+           ( "build and sell reach the other player" >:: fun _ ->
+             build_and_sell_round_trip () );
+           ("paying the jail fine reaches the guest" >:: fun _ ->
+             jail_commands_round_trip ());
+           ( "a jail card can be kept and used" >:: fun _ ->
+             jail_card_round_trip () );
          ])

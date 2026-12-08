@@ -59,7 +59,7 @@ let tour () =
     | View.Resize size -> loop tour_state ui size chat ~redraw:true
     | End_of_input -> ()
     | Key key -> (
-        let next_ui, command = View.update ~size state ui key in
+        let next_ui, command = View.update ~demo:true ~size state ui key in
         match command with
         | Some View_state.Quit -> ()
         | Some (View_state.Send_chat text) ->
@@ -106,10 +106,25 @@ let play ?seed ?(bots = []) game =
     let state = { (Play.snapshot game) with chat } in
     if redraw then View.show (View.render ~size ~ui state);
     match bot_move game with
-    | Some next ->
-        Unix.sleepf bot_delay;
-        let state = { (Play.snapshot next) with chat } in
-        loop next (View.reconcile state ui) size chat ~redraw:true
+    | Some next -> (
+        let deadline = Unix.gettimeofday () +. bot_delay in
+        let rec wait size =
+          if Unix.gettimeofday () >= deadline then `Go size
+          else
+            match View.poll_event ~size with
+            | Some (View.Resize size) ->
+                let state = { (Play.snapshot game) with chat } in
+                View.show (View.render ~size ~ui state);
+                wait size
+            | Some End_of_input -> `Quit
+            | Some (Key (Letter ('q' | 'Q'))) -> `Quit
+            | Some (Key _) | None -> wait size
+        in
+        match wait size with
+        | `Quit -> ()
+        | `Go size ->
+            let state = { (Play.snapshot next) with chat } in
+            loop next (View.reconcile state ui) size chat ~redraw:true)
     | None -> (
     match View.read_event ~size with
     | View.Resize size -> loop game ui size chat ~redraw:true
@@ -184,34 +199,39 @@ let usage () =
     \       monopoly with no arguments opens the setup screen";
   exit 2
 
-let run_lan open_game =
+let run_lan_exn open_game =
   require_tty ();
   let previous_int =
     Sys.signal Sys.sigint (Sys.Signal_handle (fun _ -> raise Sys.Break))
   in
   let previous_pipe = Sys.signal Sys.sigpipe Sys.Signal_ignore in
-  try
-    Fun.protect
-      ~finally:(fun () ->
-        Sys.set_signal Sys.sigint previous_int;
-        Sys.set_signal Sys.sigpipe previous_pipe)
-      (fun () ->
-        let game = open_game () in
-        Fun.protect
-          ~finally:(fun () -> Lan.close game)
-          (fun () -> with_play (fun () -> Lan_play.run game)))
-  with
-  | Failure msg -> die ("monopoly: " ^ msg)
-  | Unix.Unix_error (error, operation, _) ->
-      die
-        (Printf.sprintf "monopoly: %s: %s" operation (Unix.error_message error))
+  Fun.protect
+    ~finally:(fun () ->
+      Sys.set_signal Sys.sigint previous_int;
+      Sys.set_signal Sys.sigpipe previous_pipe)
+    (fun () ->
+      let game = open_game () in
+      Fun.protect
+        ~finally:(fun () -> Lan.close game)
+        (fun () -> with_play (fun () -> Lan_play.run game)))
 
-let host ~port ?seed name =
+let lan_error = function
+  | Failure msg -> "monopoly: " ^ msg
+  | Unix.Unix_error (error, operation, _) ->
+      Printf.sprintf "monopoly: %s: %s" operation (Unix.error_message error)
+  | exn -> raise exn
+
+let run_lan open_game =
+  try run_lan_exn open_game with
+  | Failure _ | Unix.Unix_error _ as exn -> die (lan_error exn)
+
+let open_host ~port ?seed name =
   let board = load_board () in
   let decks = load_decks board in
   let roll = Dice.roller ?seed () in
-  run_lan (fun () ->
-      Lan.host ~addr:"0.0.0.0" ~port ~board ~roll ~name ~decks ?seed ())
+  Lan.host ~addr:"0.0.0.0" ~port ~board ~roll ~name ~decks ?seed ()
+
+let host ~port ?seed name = run_lan (fun () -> open_host ~port ?seed name)
 
 let rec lan_options ~allow_seed port seed = function
   | [] -> (Option.value port ~default:Lan.default_port, seed)
@@ -238,11 +258,11 @@ let rec split_seed seed names bots = function
   | arg :: _ when String.starts_with ~prefix:"--" arg -> None
   | name :: rest -> split_seed seed (name :: names) bots rest
 
-let setup () =
+let setup form =
   require_tty ();
   View.with_terminal (fun () ->
       let rec loop form size =
-        View.show (View_setup.render form);
+        View.show (View_setup.render ~size form);
         match View.read_event ~size with
         | View.Resize size -> loop form size
         | End_of_input -> None
@@ -250,18 +270,26 @@ let setup () =
             match View_setup.update form key with
             | View_setup.Quit -> None
             | Stay form -> loop form size
-            | Launch choice -> Some choice)
+            | Launch choice -> Some (form, choice))
       in
-      loop (View_setup.initial ~port:Lan.default_port) (View.terminal_size ()))
+      loop form (View.terminal_size ()))
+
+let rec launch form =
+  match setup form with
+  | None -> ()
+  | Some (_, View_setup.Local { names; seed; bots }) -> start ?seed ~bots names
+  | Some (form, View_setup.Host { name; port; seed }) -> (
+      try run_lan_exn (fun () -> open_host ~port ?seed name)
+      with
+      | Failure _ | Unix.Unix_error _ as exn ->
+          launch (View_setup.with_error form (lan_error exn)))
+  | Some (form, View_setup.Join { address; name; port }) -> (
+      try run_lan_exn (fun () -> Lan.join ~address ~port ~name) with
+      | Failure _ | Unix.Unix_error _ as exn ->
+          launch (View_setup.with_error form (lan_error exn)))
 
 let run = function
-  | [] -> (
-      match setup () with
-      | None -> ()
-      | Some (View_setup.Local { names; seed }) -> start ?seed names
-      | Some (View_setup.Host { name; port; seed }) -> host ~port ?seed name
-      | Some (View_setup.Join { address; name; port }) ->
-          run_lan (fun () -> Lan.join ~address ~port ~name))
+  | [] -> launch (View_setup.initial ~port:Lan.default_port)
   | [ "--dump" ] -> dump ()
   | [ "--tour" ] -> tour ()
   | "--host" :: name :: options ->

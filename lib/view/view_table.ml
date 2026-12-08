@@ -16,16 +16,26 @@ let status (state : View_state.t) (p : View_state.player) =
   | [] -> ""
   | tags -> "  " ^ String.concat " " tags
 
+let emphasize on line =
+  if not on then line
+  else
+    List.map
+      (fun (p : View_style.piece) ->
+        { p with style = { p.style with inverse = true } })
+      line
+
 let seat state selected (p : View_state.player) =
-  let mark = if selected = Some p.id then ">" else " " in
+  let on = selected = Some p.id in
+  let mark = if on then ">" else " " in
   let count = deeds state p.id in
-  (View_style.plain mark :: View_panel.player_label state p)
-  @ [
-      View_style.plain (status state p);
-      View_style.plain
-        (Printf.sprintf "   %s   %d deed%s" (View_state.money p.cash) count
-           (if count = 1 then "" else "s"));
-    ]
+  emphasize on
+    ((View_style.plain mark :: View_panel.player_label state p)
+    @ [
+        View_style.plain (status state p);
+        View_style.plain
+          (Printf.sprintf "   %s   %d deed%s" (View_state.money p.cash) count
+             (if count = 1 then "" else "s"));
+      ])
 
 let render ~width:_ ~selected (state : View_state.t) =
   let players =

@@ -34,9 +34,9 @@ let render ?(size = minimum_size) ?ui ?(preview = false) ?(demo = false) state =
   in
   View_frame.render ~size ~preview ~demo ui state
 
-let update ~size state ui key =
+let update ?(demo = false) ~size state ui key =
   if View_frame.fits size || View_input.is_quit key then
-    View_input.update state ui
+    View_input.update ~demo state ui
       ~scroll_limit:(fun () -> View_frame.scroll_limit ~size state ui)
       key
   else (ui, None)

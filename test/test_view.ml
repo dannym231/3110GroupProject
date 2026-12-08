@@ -364,7 +364,7 @@ let interaction_tests =
          ( "other player's portfolio and focus" >:: fun _ ->
            let state = state "developed" in
            let board = initial state in
-           let table = keys state board [ Letter '3'; Arrow Down ] in
+           let table = keys state board [ Letter '#'; Arrow Down ] in
            let overview = view state table in
            assert_has "focused player" overview ">[ଓ] Blake";
            assert_has "jailed player" overview "[🐇] Drew  JAIL";
@@ -380,10 +380,14 @@ let interaction_tests =
                "Reading Railroad  |  Railroad  |  No improvements  |  Mortgaged";
              ];
            assert_equal table (keys state detail [ Escape ]);
-           assert_equal [] (highlighted state table);
+           assert_bool "selected seat is highlighted"
+             (List.exists
+                (fun (p : View_style.piece) ->
+                  p.text = "Blake" && p.style.inverse)
+                (List.concat (View.render ~ui:table state)));
            assert_equal
              [ " Baltic"; " H"; "    "; "     " ]
-             (highlighted state (keys state table [ Letter '1' ])) );
+             (highlighted state (keys state table [ Letter '!' ])) );
          ( "portfolio scroll survives a resize below minimum" >:: fun _ ->
            let base = state "opening" in
            let squares =
@@ -399,7 +403,7 @@ let interaction_tests =
                base.squares
            in
            let state = { base with squares } in
-           let first = keys state (initial state) [ Letter '3'; Enter ] in
+           let first = keys state (initial state) [ Letter '#'; Enter ] in
            assert_bool "last property starts off-screen"
              (not (has (view state first) "Boardwalk"));
            let last = keys state first (List.init 20 (fun _ -> Arrow Down)) in
@@ -447,7 +451,7 @@ let interaction_tests =
 
 let inventory_tests =
   let open View in
-  let enter_inventory state ui = keys state ui [ Letter '2' ] in
+  let enter_inventory state ui = keys state ui [ Letter '@' ] in
   let summary heading state ui =
     let text = view state ui in
     lines text |> List.drop (line_index text heading) |> String.concat "\n"
@@ -518,7 +522,7 @@ let inventory_tests =
                "[꩜] Alex";
                "Cash: $735";
                "Card: Get Out of Jail Free";
-               "Deed: Baltic Avenue";
+               "Deed #03: Baltic Avenue";
              ];
            let local_card = keys next (enter_inventory next local) [ Enter ] in
            assert_has "inspect during another turn" (view next local_card)
@@ -552,7 +556,7 @@ let inventory_tests =
            let last = keys state pane (List.init 7 (fun _ -> Arrow Right)) in
            assert_has "last page" (view state last) "Items 5-8 of 8";
            assert_has "last deed focused" (view state last)
-             ">Deed: Electric Company";
+             ">Deed #12: Electric Company";
            assert_has "last deed inspector"
              (view state (keys state last [ Enter ]))
              "TILE   12  |  Electric Company" );
@@ -698,6 +702,153 @@ let shell_tests =
          );
        ]
 
+let friction_tests =
+  let open View in
+  let quit =
+    { View_state.key = 'q'; label = "Quit"; command = View_state.Quit }
+  in
+  "friction"
+  >::: [
+         ( "shift switches screens while 1 mortgages" >:: fun _ ->
+           let base = state "opening" in
+           let state =
+             {
+               base with
+               menu =
+                 {
+                   key = '1';
+                   label = "Mortgage Baltic";
+                   command = View_state.Mortgage 3;
+                 }
+                 :: base.menu;
+             }
+           in
+           let ui = initial state in
+           let mortgage : View_state.command = View_state.Mortgage 3 in
+           assert_equal (ui, Some mortgage) (update ~size state ui (Letter '1'));
+           let cards = keys state ui [ Letter '@' ] in
+           assert_has "cards" (view state cards) "CARDS";
+           let board = keys state cards [ Letter '!' ] in
+           assert_has "board" (view state board) "BOARD";
+           assert_has "tile" (view state board) "Free P" );
+         ( "0 pages property actions" >:: fun _ ->
+           let base = state "opening" in
+           let menu =
+             List.init 10 (fun i ->
+                 {
+                   View_state.key = Char.chr (Char.code '1' + (i mod 9));
+                   label = Printf.sprintf "Lot %d" i;
+                   command = View_state.Mortgage i;
+                 })
+             @ [ quit ]
+           in
+           let state = { base with menu } in
+           let mortgage n : View_state.command = View_state.Mortgage n in
+           let _, first = update ~size state (initial state) (Letter '1') in
+           assert_equal (Some (mortgage 0)) first;
+           let paged, command = update ~size state (initial state) (Letter '0') in
+           assert_equal None command;
+           let _, second = update ~size state paged (Letter '1') in
+           assert_equal (Some (mortgage 9)) second;
+           assert_has "page" (view state paged) "Properties 2/2" );
+         ( "cards show the square number and build it" >:: fun _ ->
+           let base = state "opening" in
+           let squares =
+             List.map
+               (fun (s : View_state.square) ->
+                 if s.index = 1 then { s with owner = Some "alex" } else s)
+               base.squares
+           in
+           let state =
+             {
+               base with
+               squares;
+               menu =
+                 {
+                   key = '1';
+                   label = "Build Mediterranean";
+                   command = View_state.Build 1;
+                 }
+                 :: base.menu;
+             }
+           in
+           let cards = keys state (initial state) [ Letter '@' ] in
+           assert_has "number" (view state cards) "Deed #01: Mediterranean";
+           assert_has "build" (view state cards) "[B] Build";
+           let build : View_state.command = View_state.Build 1 in
+           let _, command = update ~size state cards (Letter 'b') in
+           assert_equal (Some build) command );
+         ( "pay keeps y and n declines the trade" >:: fun _ ->
+           let rent = state "rent" in
+           let state =
+             {
+               rent with
+               pending_trade =
+                 Some
+                   {
+                     offer = { player = "alex"; cash = 1; squares = [] };
+                     request = { player = "blake"; cash = 0; squares = [] };
+                   };
+             }
+           in
+           let ui = initial state in
+           assert_equal (ui, Some View_state.Pay) (update ~size state ui (Letter 'y'));
+           assert_equal
+             (ui, Some View_state.Decline_trade)
+             (update ~size state ui (Letter 'n'));
+           assert_has "trade hint" (view state ui) "[Tab] Trade, then chat" );
+         ( "escape clears a command notice" >:: fun _ ->
+           let state = state "opening" in
+           let helped, command = type_text state (initial state) "/help" in
+           assert_equal None command;
+           let left, command = update ~size state helped Escape in
+           assert_equal None command;
+           assert_bool "notice cleared"
+             (not (has (view state left) "give $cash")) );
+         ( "the composer keeps the end of a long draft" >:: fun _ ->
+           let state = state "opening" in
+           let typing =
+             keys state (initial state)
+               (Letter '/'
+                :: List.init 50 (fun _ -> Letter 'a')
+                @ [ Letter 'z' ])
+           in
+           let text = view state typing in
+           assert_has "tail" text "z_";
+           assert_bool "head scrolled away" (not (has text "/aaaa")) );
+         ( "eight players get eight tokens" >:: fun _ ->
+           let base = state "opening" in
+           let players =
+             List.init 8 (fun i ->
+                 {
+                   (List.hd base.players) with
+                   id = Printf.sprintf "p%d" i;
+                   name = Printf.sprintf "P%d" i;
+                   token = "";
+                 })
+           in
+           let state = { base with players; current = "p0" } in
+           let text = View.plain (View_panel.render state) in
+           List.iter
+             (assert_has "token" text)
+             [ "꩜"; "ଓ"; "ᨳ"; "🐇"; "ᡣ"; "♠"; "★"; "◆" ];
+           assert_bool "no question-mark token" (not (has text "?")) );
+         ( "the footer keeps the screen keys" >:: fun _ ->
+           let base = state "jail" in
+           let props =
+             List.init 10 (fun i ->
+                 {
+                   View_state.key = Char.chr (Char.code '1' + (i mod 9));
+                   label = Printf.sprintf "Mortgage Mediterranean Avenue ($%d)" i;
+                   command = View_state.Mortgage i;
+                 })
+           in
+           let state = { base with menu = base.menu @ props } in
+           assert_has "shift tab"
+             (View.plain (View.render state))
+             "Shift+3" );
+       ]
+
 let tests =
   "view"
   >::: [
@@ -710,6 +861,7 @@ let tests =
          decoding_test;
          tax_test;
          shell_tests;
+         friction_tests;
        ]
 
 let () = run_test_tt_main tests

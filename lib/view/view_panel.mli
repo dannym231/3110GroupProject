@@ -16,5 +16,6 @@ val inventory :
   View_state.player option ->
   View_style.doc
 
+val group_name : View_state.color_group -> string
 val tile_details : View_state.t -> int -> View_style.doc
 val player_details : View_state.t -> View_state.player_id -> View_style.doc

@@ -75,10 +75,12 @@ let player_view g (p : Game.player) =
 
 let square_name g i = (Board.square (Game.board g) i).name
 
-(* shortcut: at most 9 build or mortgage choices on the menu, add another page
-   when a player can act on more. *)
+let can_afford g = function
+  | Game.Build (_, cost) | Game.Unmortgage (_, cost) ->
+      (Game.current g).cash >= cost
+  | Game.Sell _ | Game.Mortgage _ -> true
+
 let property_menu g =
-  let keys = [ '1'; '2'; '3'; '4'; '5'; '6'; '7'; '8'; '9' ] in
   let label_of = function
     | Game.Sell (i, refund) ->
         ( Printf.sprintf "Sell %s ($%d)" (square_name g i) refund,
@@ -93,14 +95,12 @@ let property_menu g =
         ( Printf.sprintf "Build %s ($%d)" (square_name g i) cost,
           View_state.Build i )
   in
-  let rec take keys choices =
-    match (keys, choices) with
-    | key :: keys, choice :: rest ->
-        let label, command = label_of choice in
-        item key label command :: take keys rest
-    | _ -> []
-  in
-  take keys (Game.choices g)
+  List.mapi
+    (fun i choice ->
+      let key = Char.chr (Char.code '1' + (i mod 9)) in
+      let label, command = label_of choice in
+      item key label command)
+    (List.filter (can_afford g) (Game.choices g))
 
 let payment ~kind ~payer ~amount ~payee ~square menu =
   ( View_state.Payment { kind; payer; amount; payee; square },
@@ -207,7 +207,10 @@ let turn_command ~roll cmd g =
       | _ -> Error "You can't roll right now.")
   | Buy -> Game.buy g
   | Pass -> Game.pass g
-  | Pay -> Game.pay g
+  | Pay -> (
+      match Game.phase g with
+      | Awaiting_jail -> Game.pay_fine g
+      | _ -> Game.pay g)
   | Ack_card -> Game.ack_card ~dice:roll g
   | Pay_jail -> Game.pay_fine g
   | Use_jail_card -> Game.use_jail_card g
