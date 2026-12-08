@@ -53,9 +53,10 @@ let rec until_launch form fuel =
     | Quit -> failwith "quit"
 
 let launch_text = function
-  | View_setup.Local { names; seed } ->
-      Printf.sprintf "local [%s] seed=%s" (String.concat "," names)
+  | View_setup.Local { names; seed; bots } ->
+      Printf.sprintf "local [%s] seed=%s bots=[%s]" (String.concat "," names)
         (seed |> Option.map string_of_int |> Option.value ~default:"none")
+        (String.concat "," bots)
   | Host { name; port; seed } ->
       Printf.sprintf "host %s:%d seed=%s" name port
         (seed |> Option.map string_of_int |> Option.value ~default:"none")
@@ -115,6 +116,7 @@ let tests =
                       "Harper";
                     ];
                   seed = None;
+                  bots = [];
                 })
              (until_launch at_eight 20) );
          ( "a lowered count keeps the hidden name" >:: fun _ ->
@@ -133,14 +135,16 @@ let tests =
            assert_lacks text "Alex" );
          ( "enter on start with defaults launches Alex and Blake" >:: fun _ ->
            assert_launch
-             (View_setup.Local { names = [ "Alex"; "Blake" ]; seed = None })
+             (View_setup.Local
+                { names = [ "Alex"; "Blake" ]; seed = None; bots = [] })
              (until_launch (start ()) 10) );
          ( "a typed seed is passed through" >:: fun _ ->
            let form =
              form_after (start ()) (List.init 4 (fun _ -> down) @ chars "42")
            in
            assert_launch
-             (View_setup.Local { names = [ "Alex"; "Blake" ]; seed = Some 42 })
+             (View_setup.Local
+                { names = [ "Alex"; "Blake" ]; seed = Some 42; bots = [] })
              (until_launch form 5) );
          ( "a blank name stays on the form" >:: fun _ ->
            assert_stays
@@ -183,6 +187,17 @@ let tests =
              (until_launch form 10) );
          ( "escape quits without launching" >:: fun _ ->
            assert_equal `Quit (press (start ()) [ View.Escape ]) );
+         ( "left or right on a name toggles a bot" >:: fun _ ->
+           let form = form_after (start ()) [ down; down; right ] in
+           assert_has (show form) "Alex  bot";
+           assert_launch
+             (View_setup.Local
+                {
+                  names = [ "Alex"; "Blake" ];
+                  seed = None;
+                  bots = [ "Alex" ];
+                })
+             (until_launch form 10) );
        ]
 
 let () = run_test_tt_main tests

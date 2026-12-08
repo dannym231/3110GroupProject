@@ -26,7 +26,13 @@ val initial : ?local_player:View_state.player_id -> View_state.t -> ui
     player. Otherwise the inventory follows the active turn. *)
 
 val update :
-  size:int * int -> View_state.t -> ui -> key -> ui * View_state.command option
+  ?demo:bool ->
+  size:int * int ->
+  View_state.t ->
+  ui ->
+  key ->
+  ui * View_state.command option
+(** [demo] enables the scripted-tour keys n, p, and the bracket keys. *)
 
 val reconcile : View_state.t -> ui -> ui
 (** Keep the viewport, the chat draft and the selection when a new snapshot

@@ -36,13 +36,11 @@ let update ~host t key =
       let text = String.trim t.draft in
       if text = "" then Stay t else Send text
   | Backspace when t.focus = Editing ->
-      let draft =
-        if t.draft = "" then ""
-        else String.sub t.draft 0 (String.length t.draft - 1)
-      in
-      Stay { t with draft; error = None }
+      Stay { t with draft = View_input.drop_last t.draft; error = None }
   | Letter c when t.focus = Editing ->
-      Stay { t with draft = t.draft ^ String.make 1 c; error = None }
+      let draft = t.draft ^ String.make 1 c in
+      if String.length draft > 200 then Stay t
+      else Stay { t with draft; error = None }
   | Backspace | Letter _ -> Stay t
 
 let last n lines =
@@ -67,31 +65,59 @@ let row focused text =
   let style = if focused then View_style.selected else View_style.none in
   [ View_style.piece style text ]
 
-let render ~port ~you (lobby : Room.lobby) t =
+let tail width text =
+  if width <= 0 || String.length text <= width then text
+  else
+    let start = String.length text - width in
+    let rec boundary i =
+      if i >= String.length text then String.length text
+      else if Char.code text.[i] land 0xc0 <> 0x80 then i
+      else boundary (i + 1)
+    in
+    let start = boundary start in
+    String.sub text start (String.length text - start)
+
+let wrap_text width text =
+  View_style.wrap width text |> List.map View_style.line
+
+let render ?size ~port ~you (lobby : Room.lobby) t =
+  let width =
+    match size with
+    | None -> 80
+    | Some (columns, _) -> max 1 (columns - 1)
+  in
   let host = you = lobby.host in
   let roster =
-    List.map
-      (fun member -> View_style.line (person you lobby.host member))
+    List.concat_map
+      (fun member -> wrap_text width (person you lobby.host member))
       lobby.members
   in
   let chat =
-    last 12 lobby.chat |> List.map (fun message -> View_style.line (chat_line message))
+    last 12 lobby.chat
+    |> List.concat_map (fun message -> wrap_text width (chat_line message))
+  in
+  let draft =
+    let raw = if t.focus = Editing then "> " ^ t.draft ^ "_" else "> " ^ t.draft in
+    if size = None then raw else tail width raw
   in
   let hint =
     if host then "Type and Enter send   Tab moves to Start   Esc quits"
     else "Type and Enter send   Esc quits"
   in
-  [ View_style.title "MONOPOLY"; View_style.line (Printf.sprintf "Port %d" port) ]
-  @ roster
-  @ [ View_style.line "" ]
-  @ chat
-  @ [
-      View_style.line "";
-      row (t.focus = Editing) ("> " ^ t.draft);
-    ]
-  @ (if host then [ row (t.focus = Starting) "Start" ] else [])
-  @ [ View_style.line "" ]
-  @ (match t.error with
-    | None -> []
-    | Some message -> [ View_style.line message ])
-  @ [ View_style.line hint ]
+  let doc =
+    [ View_style.title "MONOPOLY"; View_style.line (Printf.sprintf "Port %d" port) ]
+    @ roster
+    @ [ View_style.line "" ]
+    @ chat
+    @ [ View_style.line ""; row (t.focus = Editing) draft ]
+    @ (if host then [ row (t.focus = Starting) "Start" ] else [])
+    @ [ View_style.line "" ]
+    @ (match t.error with
+      | None -> []
+      | Some message -> wrap_text width message)
+    @ (wrap_text width hint)
+  in
+  let doc = List.map (View_style.crop width) doc in
+  match size with
+  | None -> doc
+  | Some (_, rows) -> List.take (max 0 rows) doc

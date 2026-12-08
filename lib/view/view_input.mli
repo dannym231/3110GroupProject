@@ -46,6 +46,7 @@ type t = {
   chat_scroll : int;
   prompt_yes : bool;
   local_notice : string option;
+  menu_page : int;
 }
 
 val initial : ?local_player:View_state.player_id -> View_state.t -> t
@@ -56,11 +57,21 @@ val answers_trade : View_state.t -> t -> bool
 val is_quit : key -> bool
 val command_of_key : View_state.t -> char -> View_state.command option
 
+val property_page :
+  View_state.t -> t -> View_state.menu_item list * int * int * int
+(** Property actions on the current page, the 0-based page, the page count,
+    and the total. Digit keys [1]–[9] choose from the page; [0] advances it. *)
+
+val drop_last : string -> string
+(** Delete the last character without splitting a UTF-8 sequence. *)
+
 val update :
+  ?demo:bool ->
   View_state.t ->
   t ->
   scroll_limit:(unit -> int) ->
   key ->
   t * View_state.command option
+(** [demo] enables the scripted-tour keys n, p, and the bracket keys. *)
 
 val decode : read_more:(unit -> char option) -> char -> key option

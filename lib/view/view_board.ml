@@ -62,11 +62,33 @@ let abbrev name =
   | other -> other
 
 let fallback_token (player : View_state.player) =
-  if player.token = "" || player.token.[0] <= ' ' || player.token.[0] >= '\127'
-  then "?"
-  else String.sub player.token 0 1
+  let raw =
+    if
+      player.token <> ""
+      && player.token.[0] > ' '
+      && player.token.[0] < '\127'
+    then player.token
+    else player.name
+  in
+  let rec go i =
+    if i >= String.length raw then "?"
+    else
+      let c = raw.[i] in
+      if c > ' ' && c < '\127' then String.make 1 c else go (i + 1)
+  in
+  go 0
 
-let symbols = [| ("꩜", 1); ("ଓ", 1); ("ᨳ", 1); ("🐇", 2); ("ᡣ", 1) |]
+let symbols =
+  [|
+    ("꩜", 1);
+    ("ଓ", 1);
+    ("ᨳ", 1);
+    ("🐇", 2);
+    ("ᡣ", 1);
+    ("♠", 1);
+    ("★", 1);
+    ("◆", 1);
+  |]
 
 let colors =
   let open ANSITerminal in

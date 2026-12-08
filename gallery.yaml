@@ -14,7 +14,7 @@ publish: true
 title: "Monopoly"
 git-repo: "https://github.com/dannym231/3110GroupProject"
 # Replace with a public YouTube link before validate_gallery.py.
-demo-video-url: "https://www.youtube.com/watch?v=REPLACE_ME"
+demo-video-url: "https://www.youtube.com/watch?v=6HoLlOTZpDU"
 
 desc: >
   Monopoly is a terminal game for two to eight players. Play at one keyboard,

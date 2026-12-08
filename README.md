@@ -16,11 +16,14 @@ Open a terminal and run `dune exec ./bin/main.exe`. The setup screen is the
 first thing you see.
 
 - **Up** and **Down** move between rows. **Left** and **Right** change the
-  mode or the number of players.
+  mode or the number of players. On a local player's name, **Left** or
+  **Right** toggles a computer player.
 - Type to edit a name, address, port, or seed. **Backspace** deletes.
 - **Enter** moves down, and **Enter** on Start begins the game. **Esc** quits.
+- If hosting or joining fails, this screen comes back with the reason.
 
 **Local** is 2 to 8 people at one keyboard. The names start as Alex and Blake.
+A name marked `bot` is played by the computer.
 **Host** opens a waiting room. **Join** connects to that host. People in the
 room can chat, and the host starts the game with whoever is connected. The
 port starts at 3110.
@@ -30,10 +33,11 @@ If it gets too small, play pauses until you enlarge it again.
 
 Pass names to skip the screen: `dune exec ./bin/main.exe -- Sam Jordan`.
 
-- **1**, **2**, and **3** switch the left pane between the board, your cards and deeds, and the table.
+- **Shift+1**, **Shift+2**, and **Shift+3** (`!`, `@`, and `#`) switch the left pane between the board, your cards and deeds, and the table.
+- **1** through **9** run the numbered property action. **0** shows the next page when there are more than nine. On your cards, **B**, **S**, **M**, and **U** build, sell, mortgage, or unmortgage the selected deed when that action is available.
 - **Arrows** move the selection. **Enter** inspects it. **Esc** closes the inspector.
-- **Tab** or **/** focuses the chat line. **Enter** sends a message. **/help** lists commands, including **/trade**.
-- **R** rolls. On an unowned property, **B** buys and **P** passes. **Y** pays rent, and also accepts a trade offered to you.
+- **Tab** or **/** focuses the chat line. **Enter** sends a message. **/help** lists commands, including **/trade**, **/build**, and **/mortgage**.
+- **R** rolls. On an unowned property, **B** buys and **P** passes. **Y** pays. When a trade is offered to you and **Y** is not already Pay, **Y** accepts and **N** declines. Otherwise **Tab** answers the trade.
 - **Q** quits, unless the chat line is focused.
 
 Colored symbols on each tile match the players' names in the roster.
